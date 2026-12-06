@@ -1,13 +1,10 @@
 /**
- * 50/30/20 budget tracker — Google Apps Script
+ * Expense tracker — Google Apps Script
  *
  * Standalone Apps Script project tied to the sheet via SHEET_ID.
- * 1. Run `setup` once (it builds this month's tab).
- * 2. Deploy → New deployment → Web app → Execute as: Me, Access: Anyone.
- * 3. Put the web app URL (and SECRET below) at the top of the <script> in index.html.
- *
- * The leftmost tab is always the "current month". Use the
- * "Budget → Start new month" menu to add a fresh tab for the next month.
+ * The website sends expenses here; they're written into the leftmost
+ * (current month) tab. Income is typed into the sheet by hand.
+ * Use the "Budget → Start new month" menu to add a fresh tab each month.
  */
 
 // Optional password so strangers who find your URL can't add rows.
@@ -18,19 +15,13 @@ const SECRET = '';
 const SHEET_ID = '1wQ2eySwSZ--77U7EsHsgfLE-uo4hLtI-b7P81pQ4IwU';
 function book_() { return SpreadsheetApp.openById(SHEET_ID); }
 
-// Budget split (must add up to 1)
-const SPLIT = { needs: 0.5, wants: 0.2, savings: 0.3 };
-
 const FIRST_ROW = 5;    // first entry row
-const LAST_ROW = 37;    // last entry row
-const INVEST_FIRST_ROW = 12;
+const LAST_ROW = 300;   // last entry row
 
-// Which columns each entry type writes to: [name column, amount column, first row]
+// Which columns each entry type writes to: [name column, amount column]
 const COLUMNS = {
-  Income: ['A', 'B', FIRST_ROW],
-  Needs:  ['C', 'D', FIRST_ROW],
-  Wants:  ['E', 'F', FIRST_ROW],
-  Invest: ['G', 'H', INVEST_FIRST_ROW],
+  Income:  ['A', 'B'],
+  Expense: ['C', 'D'],
 };
 
 /* ------------------------------------------------------------------ */
@@ -84,86 +75,37 @@ function newMonth() {
   ss.setActiveSheet(sh);
 }
 
-/** Sets a formula; if the sheet's locale wants ';' as argument separator (e.g. Russian), retries with ';'. */
-function formula_(cell, f) {
-  cell.setFormula(f);
-  if (f.indexOf(',') === -1) return;
-  SpreadsheetApp.flush();
-  if (cell.getDisplayValue() === '#ERROR!') cell.setFormula(f.replace(/,/g, ';'));
-}
-
-/** Writes a 2D block; strings starting with '=' are written as formulas. */
-function put_(sh, a1, rows) {
-  const r0 = sh.getRange(a1);
-  rows.forEach(function (row, i) {
-    row.forEach(function (v, j) {
-      const cell = r0.getCell(i + 1, j + 1);
-      if (typeof v === 'string' && v.charAt(0) === '=') formula_(cell, v); else cell.setValue(v);
-    });
-  });
-}
-
 function buildLayout_(sh, title) {
   sh.clear();
-  sh.setHiddenGridlines(false);
+  sh.clearConditionalFormatRules();
 
-  sh.getRange('A1').setValue(title + '  budget worksheet').setFontSize(14).setFontWeight('bold');
-  sh.getRange('I1').setValue('1 доллар в тг');
-  sh.getRange('J1').setFormula('=GOOGLEFINANCE("CURRENCY:USDKZT")').setNumberFormat('#,##0.00');
+  sh.getRange('A1').setValue(title + '  expenses').setFontSize(14).setFontWeight('bold');
+  sh.getRange('E1').setValue('1 доллар в тг');
+  sh.getRange('F1').setFormula('=GOOGLEFINANCE("CURRENCY:USDKZT")').setNumberFormat('#,##0.00');
 
-  sh.getRange('C2').setValue(Math.round(SPLIT.needs * 100) + '% needs');
-  sh.getRange('E2').setValue(Math.round(SPLIT.wants * 100) + '% wants');
-  sh.getRange('G2').setValue(Math.round(SPLIT.savings * 100) + '% savings');
-
-  // Header row with budgets
-  put_(sh, 'A4:H4', [[
-    'Income', '=SUM(B5:B37)',
-    // whole-number percents so formulas work in any locale (e.g. Russian uses 0,5 not 0.5)
-    'Needs', '=B4*' + Math.round(SPLIT.needs * 100) + '/100',
-    'Wants', '=B4*' + Math.round(SPLIT.wants * 100) + '/100',
-    'Savings', '=B4*' + Math.round(SPLIT.savings * 100) + '/100',
-  ]]);
-
-  // Savings column helpers
-  put_(sh, 'G5:H6', [
-    ['Needs left over', '=MAX(0,D39)'],
-    ['Wants left over', '=MAX(0,F39)'],
-  ]);
-  put_(sh, 'G11:H11', [['Invest', '=SUM(H12:H37)']]);
-
-  // Totals
-  put_(sh, 'A38:H38', [[
-    'Left in Total', '=D39+F39',
-    '=IF(D38>D4,"TOO MUCH","IN RANGE")', '=SUM(D5:D37)',
-    '=IF(F38>F4,"TOO MUCH","IN RANGE")', '=SUM(F5:F37)',
-    'Total saving', '=H4+H5+H6',
-  ]]);
-  put_(sh, 'C39:H39', [[
-    'Left for Needs', '=D4-D38',
-    'Left for Wants', '=F4-F38',
-    'Left after Invest', '=H38-H11',
-  ]]);
+  // Totals row
+  sh.getRange('A4').setValue('Income');
+  sh.getRange('B4').setFormula('=SUM(B5:B' + LAST_ROW + ')');
+  sh.getRange('C4').setValue('Expenses');
+  sh.getRange('D4').setFormula('=SUM(D5:D' + LAST_ROW + ')');
+  sh.getRange('E4').setValue('Left');
+  sh.getRange('F4').setFormula('=B4-D4');
 
   // Styling
-  const colors = { A: '#d9ead3', C: '#cfe2f3', E: '#fce5cd', G: '#ead1dc' };
-  Object.keys(colors).forEach(function (col) {
-    const amt = String.fromCharCode(col.charCodeAt(0) + 1);
-    sh.getRange(col + '4:' + amt + '4').setBackground(colors[col]).setFontWeight('bold');
-    sh.getRange(col + '38:' + amt + '39').setBackground(colors[col]).setFontWeight('bold');
-  });
-  sh.getRange('C2:H2').setFontWeight('bold');
-  sh.getRange('B4:B39').setNumberFormat('#,##0');
-  sh.getRange('D4:D39').setNumberFormat('#,##0');
-  sh.getRange('F4:F39').setNumberFormat('#,##0');
-  sh.getRange('H4:H39').setNumberFormat('#,##0');
-  sh.getRange('A4:H39').setBorder(null, null, null, null, false, true, '#e0e0e0', SpreadsheetApp.BorderStyle.SOLID);
-  [180, 90, 200, 90, 200, 90, 160, 90].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange('A4:B4').setBackground('#d9ead3');
+  sh.getRange('C4:D4').setBackground('#f4cccc');
+  sh.getRange('E4:F4').setBackground('#cfe2f3');
+  sh.getRange('A4:F4').setFontWeight('bold');
+  sh.getRange('B4:B' + LAST_ROW).setNumberFormat('#,##0');
+  sh.getRange('D4:D' + LAST_ROW).setNumberFormat('#,##0');
+  sh.getRange('F4').setNumberFormat('#,##0');
+  [180, 100, 240, 100, 120, 110].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   sh.setFrozenRows(4);
 
-  // Red "TOO MUCH"
+  // Red "Left" when negative
   const rule = SpreadsheetApp.newConditionalFormatRule()
-    .whenTextEqualTo('TOO MUCH').setFontColor('#c5221f')
-    .setRanges([sh.getRange('C38'), sh.getRange('E38')]).build();
+    .whenNumberLessThan(0).setFontColor('#c5221f')
+    .setRanges([sh.getRange('F4')]).build();
   sh.setConditionalFormatRules([rule]);
 }
 
@@ -180,7 +122,7 @@ function doGet(e) {
     lock.waitLock(10000);
     let label;
     try {
-      label = addEntry_(sh, p.type, p.name, p.amount);
+      label = addEntry_(sh, p.type || 'Expense', p.name, p.amount);
     } finally {
       lock.releaseLock();
     }
@@ -199,12 +141,12 @@ function addEntry_(sh, type, name, amount) {
   const value = Number(String(amount).replace(',', '.'));
   if (!isFinite(value) || value <= 0) throw new Error('Amount must be a positive number');
 
-  const [nameCol, amtCol, start] = cols;
-  const names = sh.getRange(nameCol + start + ':' + nameCol + LAST_ROW).getValues();
+  const [nameCol, amtCol] = cols;
+  const names = sh.getRange(nameCol + FIRST_ROW + ':' + nameCol + LAST_ROW).getValues();
   const offset = names.findIndex(function (r) { return r[0] === ''; });
-  if (offset === -1) throw new Error(type + ' column is full — start a new month');
+  if (offset === -1) throw new Error('Sheet is full — start a new month');
 
-  const row = start + offset;
+  const row = FIRST_ROW + offset;
   const tz = book_().getSpreadsheetTimeZone();
   const label = type === 'Income' ? name : name + '_' + Utilities.formatDate(new Date(), tz, 'MM/dd');
   sh.getRange(nameCol + row + ':' + amtCol + row).setValues([[label, value]]);
