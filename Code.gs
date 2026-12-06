@@ -55,6 +55,12 @@ function setup() {
   newMonth();
 }
 
+/** Rebuilds the layout of the current (leftmost) tab. Only use on an empty month — it clears the tab. */
+function rebuildCurrent() {
+  const sh = book_().getSheets()[0];
+  buildLayout_(sh, sh.getName());
+}
+
 /** Adds a fresh month tab as the leftmost (current) sheet. */
 function newMonth() {
   const ss = book_();
@@ -78,6 +84,25 @@ function newMonth() {
   ss.setActiveSheet(sh);
 }
 
+/** Sets a formula; if the sheet's locale wants ';' as argument separator (e.g. Russian), retries with ';'. */
+function formula_(cell, f) {
+  cell.setFormula(f);
+  if (f.indexOf(',') === -1) return;
+  SpreadsheetApp.flush();
+  if (cell.getDisplayValue() === '#ERROR!') cell.setFormula(f.replace(/,/g, ';'));
+}
+
+/** Writes a 2D block; strings starting with '=' are written as formulas. */
+function put_(sh, a1, rows) {
+  const r0 = sh.getRange(a1);
+  rows.forEach(function (row, i) {
+    row.forEach(function (v, j) {
+      const cell = r0.getCell(i + 1, j + 1);
+      if (typeof v === 'string' && v.charAt(0) === '=') formula_(cell, v); else cell.setValue(v);
+    });
+  });
+}
+
 function buildLayout_(sh, title) {
   sh.clear();
   sh.setHiddenGridlines(false);
@@ -91,28 +116,29 @@ function buildLayout_(sh, title) {
   sh.getRange('G2').setValue(Math.round(SPLIT.savings * 100) + '% savings');
 
   // Header row with budgets
-  sh.getRange('A4:H4').setValues([[
+  put_(sh, 'A4:H4', [[
     'Income', '=SUM(B5:B37)',
-    'Needs', '=B4*' + SPLIT.needs,
-    'Wants', '=B4*' + SPLIT.wants,
-    'Savings', '=B4*' + SPLIT.savings,
+    // whole-number percents so formulas work in any locale (e.g. Russian uses 0,5 not 0.5)
+    'Needs', '=B4*' + Math.round(SPLIT.needs * 100) + '/100',
+    'Wants', '=B4*' + Math.round(SPLIT.wants * 100) + '/100',
+    'Savings', '=B4*' + Math.round(SPLIT.savings * 100) + '/100',
   ]]);
 
   // Savings column helpers
-  sh.getRange('G5:H6').setValues([
+  put_(sh, 'G5:H6', [
     ['Needs left over', '=MAX(0,D39)'],
     ['Wants left over', '=MAX(0,F39)'],
   ]);
-  sh.getRange('G11:H11').setValues([['Invest', '=SUM(H12:H37)']]);
+  put_(sh, 'G11:H11', [['Invest', '=SUM(H12:H37)']]);
 
   // Totals
-  sh.getRange('A38:H38').setValues([[
+  put_(sh, 'A38:H38', [[
     'Left in Total', '=D39+F39',
     '=IF(D38>D4,"TOO MUCH","IN RANGE")', '=SUM(D5:D37)',
     '=IF(F38>F4,"TOO MUCH","IN RANGE")', '=SUM(F5:F37)',
     'Total saving', '=H4+H5+H6',
   ]]);
-  sh.getRange('C39:H39').setValues([[
+  put_(sh, 'C39:H39', [[
     'Left for Needs', '=D4-D38',
     'Left for Wants', '=F4-F38',
     'Left after Invest', '=H38-H11',
