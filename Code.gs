@@ -132,6 +132,15 @@ function doGet(e) {
   }
 }
 
+/** POST (used by the iPhone Apple Pay automation): form fields or a JSON body with name, amount. */
+function doPost(e) {
+  const p = Object.assign({}, (e && e.parameter) || {});
+  try {
+    if (e && e.postData && /json/.test(e.postData.type || '')) Object.assign(p, JSON.parse(e.postData.contents));
+  } catch (err) {}
+  return doGet({ parameter: p });
+}
+
 /** Writes one entry into the next empty row of the right column pair. Returns the label written. */
 function addEntry_(sh, type, name, amount) {
   const cols = COLUMNS[type];
