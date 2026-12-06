@@ -86,7 +86,7 @@
   $('form').onsubmit = async e => {
     e.preventDefault();
     const name = $('name').value.trim();
-    const amount = parseFloat($('amount').value.replace(/\s/g, '').replace(',', '.'));
+    const amount = parseAmount($('amount').value);
     if (!name) return show('err', 'Say what it was');
     if (!(amount > 0)) return show('err', 'Enter an amount');
     if (!SCRIPT_URL.startsWith('http')) return show('err', 'Set SCRIPT_URL in index.html first');
@@ -117,8 +117,24 @@
     if (e.key === 'Enter') { e.preventDefault(); $('name').focus(); }
   });
 
+  // Turns "1 500,00 ₸", "₸1,500.00", "1500" etc. into a number
+  function parseAmount(s) {
+    s = String(s || '').replace(/[^\d.,]/g, '');
+    if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, '');      // 1,500.00
+    else if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); // 1500,00
+    else s = s.replace(/,/g, '');                                         // 1,500
+    return parseFloat(s);
+  }
+
   if (SHEET_URL) $('sheetLink').href = SHEET_URL; else $('sheetLink').hidden = true;
-  $('amount').focus();
+
+  // Prefill from link, e.g. ?amount=1500&name=Magnum (used by the iPhone Shortcut)
+  const q = new URLSearchParams(location.search);
+  const qAmount = parseAmount(q.get('amount'));
+  if (qAmount > 0) $('amount').value = String(Math.round(qAmount * 100) / 100);
+  if (q.get('name')) $('name').value = q.get('name').trim();
+  if (q.has('amount') || q.has('name')) history.replaceState(null, '', location.pathname);
+  ($('amount').value && !$('name').value ? $('name') : $('amount')).focus();
 </script>
 </body>
 </html>
