@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1012">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Log Expense</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0f1012; --card: #18191c; --line: #2a2c31; --text: #ececef; --muted: #8b8d94;
+    --needs: #5b9cff; --wants: #ffb347; --income: #4fd18b; --invest: #c58bff; --danger: #ff6b6b;
+    --accent: var(--needs);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: Inter, system-ui, sans-serif; max-width: 480px; margin: 0 auto;
+    padding: max(24px, env(safe-area-inset-top)) 16px 40px;
+  }
+  h1 { font-size: 22px; margin: 8px 0 18px; font-weight: 700; }
+  form { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; }
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; background: var(--bg); padding: 4px; border-radius: 14px; margin-bottom: 16px; }
+  .seg button { border: 0; background: transparent; color: var(--muted); padding: 10px 0; border-radius: 10px; font: 600 14px Inter, sans-serif; cursor: pointer; }
+  .seg button.on { background: var(--card); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  .field { margin-bottom: 14px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  input { width: 100%; padding: 14px; font: 500 16px Inter, sans-serif; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  #amount { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chips button { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 99px; padding: 6px 10px; font: 500 12px Inter, sans-serif; cursor: pointer; }
+  .primary { width: 100%; padding: 16px; border: 0; border-radius: 14px; cursor: pointer; background: var(--accent); color: #0b0b0c; font: 700 16px Inter, sans-serif; }
+  .primary:disabled { opacity: .5; }
+  .status { font-size: 14px; padding: 12px 14px; border-radius: 12px; margin-top: 12px; display: none; }
+  .status.ok { display: block; background: rgba(79,209,139,.12); color: var(--income); }
+  .status.err { display: block; background: rgba(255,107,107,.12); color: var(--danger); }
+  [hidden] { display: none !important; }
+  .sheet { display: block; text-align: center; margin-top: 18px; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>Bro, save money</h1>
+
+<form id="form" autocomplete="off">
+  <div class="seg" id="seg">
+    <button type="button" data-type="Needs" class="on">Needs</button>
+    <button type="button" data-type="Wants">Wants</button>
+    <button type="button" data-type="Income">Income</button>
+    <button type="button" data-type="Invest">Invest</button>
+  </div>
+  <div class="field">
+    <label for="amount">Amount, ₸</label>
+    <input id="amount" type="text" inputmode="decimal" placeholder="0" required>
+  </div>
+  <div class="field">
+    <label for="name">What was it?</label>
+    <input id="name" type="text" placeholder="Groceries, lunch, Bahandi…" required enterkeyhint="send">
+    <div class="chips" id="chips"></div>
+  </div>
+  <button class="primary" id="submit" type="submit">Add to Google Sheets</button>
+  <div class="status" id="status"></div>
+</form>
+
+<a class="sheet" id="sheetLink" href="#" target="_blank" rel="noopener">Open Google Sheet →</a>
+
+<script>
+  // ===== Fill these in after deploying the Apps Script =====
+  const SCRIPT_URL = 'PASTE_YOUR_WEB_APP_URL_HERE';   // ends with /exec
+  const SECRET     = '';                               // same as SECRET in Code.gs
+  const SHEET_URL  = '';                               // link to your Google Sheet (optional)
+  // =========================================================
+
+  const COLORS = { Needs: 'var(--needs)', Wants: 'var(--wants)', Income: 'var(--income)', Invest: 'var(--invest)' };
+  const CHIPS = {
+    Needs: ['Groceries', 'Lunch', 'Transport', 'Pharmacy', 'Haircut'],
+    Wants: ['Cafe', 'Food delivery', 'Movie', 'Hangout', 'Gift'],
+    Income: ['Stipend', 'Salary', 'Tutoring', 'Sold something'],
+    Invest: ['SPYM', 'HSBK', 'Deposit'],
+  };
+  const $ = id => document.getElementById(id);
+  const fmt = n => Math.round(n).toLocaleString('ru-RU') + ' ₸';
+  let type = 'Needs';
+
+  function setType(t) {
+    type = t;
+    document.documentElement.style.setProperty('--accent', COLORS[t]);
+    document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.type === t));
+    $('chips').innerHTML = '';
+    CHIPS[t].forEach(c => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = c;
+      b.onclick = () => { $('name').value = c; $('name').focus(); };
+      $('chips').appendChild(b);
+    });
+  }
+  document.querySelectorAll('#seg button').forEach(b => b.onclick = () => setType(b.dataset.type));
+
+  function show(kind, text) {
+    $('status').className = 'status ' + kind;
+    $('status').textContent = text;
+    clearTimeout(show.t);
+    show.t = setTimeout(() => $('status').className = 'status', 5000);
+  }
+
+  $('form').onsubmit = async e => {
+    e.preventDefault();
+    const name = $('name').value.trim();
+    const amount = parseFloat($('amount').value.replace(/\s/g, '').replace(',', '.'));
+    if (!name) return show('err', 'Say what it was');
+    if (!(amount > 0)) return show('err', 'Enter an amount');
+    if (!SCRIPT_URL.startsWith('http')) return show('err', 'Set SCRIPT_URL in index.html first');
+
+    const btn = $('submit');
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const u = new URL(SCRIPT_URL);
+      u.searchParams.set('type', type);
+      u.searchParams.set('name', name);
+      u.searchParams.set('amount', amount);
+      if (SECRET) u.searchParams.set('key', SECRET);
+      u.searchParams.set('t', Date.now());
+      const res = await fetch(u.toString());
+      const data = JSON.parse(await res.text());
+      if (!data.success) throw new Error(data.message || 'Something went wrong');
+      show('ok', `✓ Added ${fmt(amount)} to ${type}: ${data.row}`);
+      $('name').value = ''; $('amount').value = '';
+      $('amount').focus();
+    } catch (err) {
+      show('err', 'Error: ' + err.message);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Add to Google Sheets';
+    }
+  };
+
+  $('amount').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); $('name').focus(); }
+  });
+
+  if (SHEET_URL) $('sheetLink').href = SHEET_URL; else $('sheetLink').hidden = true;
+  setType('Needs');
+  $('amount').focus();
+</script>
+</body>
+</html>
