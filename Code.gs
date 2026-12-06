@@ -138,7 +138,7 @@ function addEntry_(sh, type, name, amount) {
   if (!cols) throw new Error('Unknown type: ' + type);
   name = String(name || '').trim();
   if (!name) throw new Error('Name is empty');
-  const value = Number(String(amount).replace(',', '.'));
+  const value = parseAmount_(amount);
   if (!isFinite(value) || value <= 0) throw new Error('Amount must be a positive number');
 
   const [nameCol, amtCol] = cols;
@@ -151,6 +151,15 @@ function addEntry_(sh, type, name, amount) {
   const label = type === 'Income' ? name : name + '_' + Utilities.formatDate(new Date(), tz, 'MM/dd');
   sh.getRange(nameCol + row + ':' + amtCol + row).setValues([[label, value]]);
   return label;
+}
+
+/** Turns "1 500,00 ₸", "₸1,500.00", "1500" etc. (e.g. from Apple Wallet) into a number. */
+function parseAmount_(s) {
+  s = String(s || '').replace(/[^\d.,]/g, '');
+  if (s.indexOf(',') !== -1 && s.indexOf('.') !== -1) s = s.replace(/,/g, '');
+  else if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
+  else s = s.replace(/,/g, '');
+  return parseFloat(s);
 }
 
 function json_(obj) {
