@@ -1,7 +1,7 @@
 /**
  * 50/30/20 budget tracker — Google Apps Script
  *
- * Paste this into Extensions → Apps Script of a Google Sheet.
+ * Standalone Apps Script project tied to the sheet via SHEET_ID.
  * 1. Run `setup` once (it builds this month's tab).
  * 2. Deploy → New deployment → Web app → Execute as: Me, Access: Anyone.
  * 3. Put the web app URL (and SECRET below) at the top of the <script> in index.html.
@@ -13,6 +13,10 @@
 // Optional password so strangers who find your URL can't add rows.
 // Put the same value in SECRET in index.html. Leave '' to disable.
 const SECRET = '';
+
+// The Google Sheet this script writes to
+const SHEET_ID = '1wQ2eySwSZ--77U7EsHsgfLE-uo4hLtI-b7P81pQ4IwU';
+function book_() { return SpreadsheetApp.openById(SHEET_ID); }
 
 // Budget split (must add up to 1)
 const SPLIT = { needs: 0.5, wants: 0.2, savings: 0.3 };
@@ -33,21 +37,27 @@ const COLUMNS = {
 /* Menu                                                               */
 /* ------------------------------------------------------------------ */
 
-function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('Budget')
-    .addItem('Start new month', 'newMonth')
-    .addToUi();
+function onOpen(e) {
+  if (!e) return;
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('Budget')
+      .addItem('Start new month', 'newMonth')
+      .addToUi();
+  } catch (err) {}
 }
 
 /** Run once after pasting the script. */
 function setup() {
+  // Installable trigger so the "Budget" menu shows up in the sheet
+  const has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'onOpen'; });
+  if (!has) ScriptApp.newTrigger('onOpen').forSpreadsheet(SHEET_ID).onOpen().create();
   newMonth();
 }
 
 /** Adds a fresh month tab as the leftmost (current) sheet. */
 function newMonth() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = book_();
   const tz = ss.getSpreadsheetTimeZone();
   const now = new Date();
   const next = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
@@ -139,7 +149,7 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   try {
     if (SECRET && p.key !== SECRET) throw new Error('Wrong key');
-    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0]; // leftmost tab = current month
+    const sh = book_().getSheets()[0]; // leftmost tab = current month
     const lock = LockService.getScriptLock();
     lock.waitLock(10000);
     let label;
@@ -169,7 +179,7 @@ function addEntry_(sh, type, name, amount) {
   if (offset === -1) throw new Error(type + ' column is full — start a new month');
 
   const row = start + offset;
-  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const tz = book_().getSpreadsheetTimeZone();
   const label = type === 'Income' ? name : name + '_' + Utilities.formatDate(new Date(), tz, 'MM/dd');
   sh.getRange(nameCol + row + ':' + amtCol + row).setValues([[label, value]]);
   return label;
