@@ -1,9 +1,17 @@
 # Expense tracker
 
-Website (one form) → Google Apps Script → row in your Google Sheet.
+Website / iPhone → Google Apps Script → Google Sheet "Personal Finances".
 
-- Site: https://dimasena.github.io/expense-tracker/
-- Each expense goes into columns C/D of the leftmost (current month) tab, named like `Lunch_12/07`.
-- Type income into columns A/B by hand. Row 4 shows total Income, total Expenses and what's Left.
-- New month: in the sheet, menu **Budget → Start new month**.
-- If you change `Code.gs` in Apps Script: Deploy → Manage deployments → ✏️ → Version: New version → Deploy (URL stays the same).
+- Site: https://dimasena.github.io/expense-tracker/ — switch **Expense / Income** at the top.
+- Expenses go to columns C/D of the leftmost (current month) tab as `Name_MM/dd`, income to A/B.
+- **Category (column E)** is filled automatically:
+  1. the **Rules** tab (keyword → category, longest keyword wins, edit freely);
+  2. Claude, if `ANTHROPIC_API_KEY` is set (Apps Script → Project Settings → Script Properties) — its answer is saved to Rules;
+  3. otherwise `Other`.
+  Change a category in the dropdown and that merchant is remembered (Rules, source `you`).
+- Right side of each month tab: USD rate, **Net worth**, Left this month, spending by category + donut chart.
+- A new month tab is created automatically on the 1st at 06:00 (or menu **Budget → Start new month**).
+- **Trades** tab: one row per buy/sell (price in $ for US, ₸ for KZ). The **Portfolio** tab rebuilds itself from it (average cost, realized profit). Yellow cells are typed by hand: KZ prices and **Cash & bank**.
+- **History** tab: net worth + portfolio value logged daily at 22:00, with a chart.
+- First install: paste `Code.gs` into Apps Script and run `setupAll` once (creates triggers and tabs, keeps existing data).
+- After changing `Code.gs`: Deploy → Manage deployments → ✏️ → Version: New version → Deploy (URL stays the same).

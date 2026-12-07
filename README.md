@@ -1,3 +1,3 @@
 # expense-tracker
 
-Form that logs expenses into a Google Sheet via Apps Script. See SETUP.md.
+Logs expenses and income into a Google Sheet via Apps Script, with automatic categories (rules + Claude), a stock portfolio built from trades, and daily net worth history. See SETUP.md and IPHONE.md.
