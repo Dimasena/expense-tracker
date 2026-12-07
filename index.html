@@ -36,6 +36,12 @@
   .status.ok { display: block; background: rgba(79,209,139,.12); color: var(--ok); }
   .status.err { display: block; background: rgba(255,107,107,.12); color: var(--danger); }
   [hidden] { display: none !important; }
+  .seg { display: flex; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 4px; margin-bottom: 14px; }
+  .seg button { flex: 1; border: 0; background: transparent; color: var(--muted); padding: 10px; border-radius: 9px; font: 600 14px Inter, sans-serif; cursor: pointer; }
+  .seg button.on { background: var(--card); color: var(--text); }
+  body.income .seg button.on { color: var(--ok); }
+  body.income .primary { background: var(--ok); }
+  body.income input:focus { border-color: var(--ok); }
   .sheet { display: block; text-align: center; margin-top: 18px; font-size: 14px; color: var(--muted); }
 </style>
 </head>
@@ -43,12 +49,16 @@
 <h1>Bro, save money</h1>
 
 <form id="form" autocomplete="off">
+  <div class="seg" id="seg">
+    <button type="button" data-type="Expense" class="on">Expense</button>
+    <button type="button" data-type="Income">Income</button>
+  </div>
   <div class="field">
     <label for="amount">Amount, ₸</label>
     <input id="amount" type="text" inputmode="decimal" placeholder="0" required>
   </div>
   <div class="field">
-    <label for="name">What was it?</label>
+    <label for="name" id="nameLabel">What was it?</label>
     <input id="name" type="text" placeholder="Groceries, lunch, Bahandi…" required enterkeyhint="send">
     <div class="chips" id="chips"></div>
   </div>
@@ -65,16 +75,33 @@
   const SHEET_URL  = 'https://docs.google.com/spreadsheets/d/1wQ2eySwSZ--77U7EsHsgfLE-uo4hLtI-b7P81pQ4IwU/edit';                               // link to your Google Sheet (optional)
   // =========================================================
 
-  const CHIPS = ['Groceries', 'Lunch', 'Transport', 'Cafe', 'Food delivery', 'Pharmacy', 'Haircut'];
+  const MODES = {
+    Expense: { label: 'What was it?', placeholder: 'Groceries, lunch, Bahandi…', button: 'Add expense',
+               chips: ['Groceries', 'Lunch', 'Transport', 'Cafe', 'Food delivery', 'Pharmacy', 'Haircut'] },
+    Income:  { label: 'Where from?', placeholder: 'Salary, bonus, freelance…', button: 'Add income',
+               chips: ['Salary', 'Bonus', 'Freelance', 'Gift', 'Cashback', 'Dividends'] },
+  };
   const $ = id => document.getElementById(id);
   const fmt = n => Math.round(n).toLocaleString('ru-RU') + ' ₸';
+  let type = 'Expense';
 
-  CHIPS.forEach(c => {
-    const b = document.createElement('button');
-    b.type = 'button'; b.textContent = c;
-    b.onclick = () => { $('name').value = c; $('name').focus(); };
-    $('chips').appendChild(b);
-  });
+  function setType(t) {
+    type = t;
+    const m = MODES[t];
+    document.body.classList.toggle('income', t === 'Income');
+    document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.type === t));
+    $('nameLabel').textContent = m.label;
+    $('name').placeholder = m.placeholder;
+    $('submit').textContent = m.button;
+    $('chips').innerHTML = '';
+    m.chips.forEach(c => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = c;
+      b.onclick = () => { $('name').value = c; $('name').focus(); };
+      $('chips').appendChild(b);
+    });
+  }
+  document.querySelectorAll('#seg button').forEach(b => b.onclick = () => setType(b.dataset.type));
 
   function show(kind, text) {
     $('status').className = 'status ' + kind;
@@ -95,7 +122,7 @@
     btn.disabled = true; btn.textContent = 'Sending…';
     try {
       const u = new URL(SCRIPT_URL);
-      u.searchParams.set('type', 'Expense');
+      u.searchParams.set('type', type);
       u.searchParams.set('name', name);
       u.searchParams.set('amount', amount);
       if (SECRET) u.searchParams.set('key', SECRET);
@@ -103,13 +130,13 @@
       const res = await fetch(u.toString());
       const data = JSON.parse(await res.text());
       if (!data.success) throw new Error(data.message || 'Something went wrong');
-      show('ok', `✓ Added ${fmt(amount)}: ${data.row}`);
+      show('ok', `✓ Added ${fmt(amount)}: ${data.row}` + (data.category ? ` → ${data.category}` : ''));
       $('name').value = ''; $('amount').value = '';
       $('amount').focus();
     } catch (err) {
       show('err', 'Error: ' + err.message);
     } finally {
-      btn.disabled = false; btn.textContent = 'Add expense';
+      btn.disabled = false; btn.textContent = MODES[type].button;
     }
   };
 
@@ -130,10 +157,11 @@
 
   // Prefill from link, e.g. ?amount=1500&name=Magnum (used by the iPhone Shortcut)
   const q = new URLSearchParams(location.search);
+  setType(/^income$/i.test(q.get('type') || '') ? 'Income' : 'Expense');
   const qAmount = parseAmount(q.get('amount'));
   if (qAmount > 0) $('amount').value = String(Math.round(qAmount * 100) / 100);
   if (q.get('name')) $('name').value = q.get('name').trim();
-  if (q.has('amount') || q.has('name')) history.replaceState(null, '', location.pathname);
+  if (q.has('amount') || q.has('name') || q.has('type')) history.replaceState(null, '', location.pathname);
   ($('amount').value && !$('name').value ? $('name') : $('amount')).focus();
 </script>
 </body>

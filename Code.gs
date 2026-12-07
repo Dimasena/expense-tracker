@@ -2,9 +2,15 @@
  * Expense tracker — Google Apps Script
  *
  * Standalone Apps Script project tied to the sheet via SHEET_ID.
- * The website sends expenses here; they're written into the leftmost
- * (current month) tab. Income is typed into the sheet by hand.
- * Use the "Budget → Start new month" menu to add a fresh tab each month.
+ * The website / iPhone send income and expenses here; they're written into the
+ * leftmost (current month) tab, and every expense gets a category:
+ *   1. the "Rules" tab (keyword → category, you can edit it),
+ *   2. Claude (if ANTHROPIC_API_KEY is set in Script Properties) — the answer is saved to Rules,
+ *   3. otherwise "Other".
+ * Change a category in the sheet and the script remembers it for that merchant.
+ *
+ * Tabs: month tabs (leftmost = current) · Portfolio · Trades · History · Rules
+ * Run setupAll() once after pasting the script.
  */
 
 // Optional password so strangers who find your URL can't add rows.
@@ -23,9 +29,18 @@ const COLUMNS = {
   Income:  ['A', 'B'],
   Expense: ['C', 'D'],
 };
+const CAT_COL = 'E';    // expense category column
+
+const CATEGORIES = [
+  'Groceries', 'Cafe & restaurants', 'Delivery', 'Transport', 'Shopping', 'Health', 'Beauty',
+  'Bills & phone', 'Subscriptions', 'Entertainment', 'Sport', 'Travel', 'Transfers', 'Other',
+];
+
+// Tabs that are not month tabs (kept to the right)
+const SPECIAL_TABS = ['Portfolio', 'Trades', 'History', 'Rules'];
 
 /* ------------------------------------------------------------------ */
-/* Menu                                                               */
+/* Setup, menu, triggers                                              */
 /* ------------------------------------------------------------------ */
 
 function onOpen(e) {
@@ -34,39 +49,105 @@ function onOpen(e) {
     SpreadsheetApp.getUi()
       .createMenu('Budget')
       .addItem('Start new month', 'newMonth')
+      .addItem('Categorize this month', 'categorizeCurrent')
+      .addItem('Rebuild portfolio from Trades', 'buildPortfolio')
+      .addItem('Log net worth now', 'logDaily')
       .addToUi();
   } catch (err) {}
 }
 
-/** Run once after pasting the script. */
-function setup() {
-  // Installable trigger so the "Budget" menu shows up in the sheet
-  const has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'onOpen'; });
-  if (!has) ScriptApp.newTrigger('onOpen').forSpreadsheet(SHEET_ID).onOpen().create();
+/** Run once: creates triggers and any missing tabs, upgrades the current month tab (keeps its data). */
+function setupAll() {
+  const want = {
+    onOpen:         function (b) { return b.forSpreadsheet(SHEET_ID).onOpen(); },
+    onEditInstalled: function (b) { return b.forSpreadsheet(SHEET_ID).onEdit(); },
+    autoNewMonth:   function (b) { return b.timeBased().onMonthDay(1).atHour(6); },
+    logDaily:       function (b) { return b.timeBased().everyDays(1).atHour(22); },
+  };
+  const have = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); });
+  Object.keys(want).forEach(function (fn) {
+    if (have.indexOf(fn) === -1) want[fn](ScriptApp.newTrigger(fn)).create();
+  });
+
+  const ss = book_();
+  if (!ss.getSheetByName('Rules')) buildRules_();
+  if (!ss.getSheetByName('Trades')) buildTrades_();
+  buildPortfolio();
+  if (!ss.getSheetByName('History')) buildHistory_();
+  orderTabs_();
+
+  const cur = currentMonth_();
+  if (cur) {
+    buildLayout_(cur, cur.getName().replace(/\s+expenses$/, ''), true);
+    categorizeCurrent();
+  } else {
+    newMonth();
+  }
+  logDaily();
+}
+
+/** Installable onEdit: learns categories, auto-categorizes typed expenses, rebuilds portfolio on trade edits. */
+function onEditInstalled(e) {
+  if (!e || !e.range) return;
+  const sh = e.range.getSheet();
+  const name = sh.getName();
+  if (name === 'Trades') { if (e.range.getRow() > 1) buildPortfolio(); return; }
+  if (SPECIAL_TABS.indexOf(name) !== -1) return;
+
+  const r0 = Math.max(e.range.getRow(), FIRST_ROW);
+  const r1 = Math.min(e.range.getLastRow(), LAST_ROW);
+  const c0 = e.range.getColumn(), c1 = e.range.getLastColumn();
+  if (r1 < r0) return;
+  const rows = sh.getRange('C' + r0 + ':E' + r1).getValues();
+
+  rows.forEach(function (v, i) {
+    const label = String(v[0] || '').trim();
+    const cat = String(v[2] || '').trim();
+    if (!label) return;
+    if (c0 <= 5 && c1 >= 5 && cat && CATEGORIES.indexOf(cat) !== -1) {
+      // You picked a category → remember it for this merchant
+      addRule_(baseName_(label).toLowerCase(), cat, 'you');
+    } else if (c0 <= 3 && c1 >= 3 && !cat) {
+      // You typed an expense by hand → fill in its category
+      sh.getRange(CAT_COL + (r0 + i)).setValue(classify_(label));
+    }
+  });
+}
+
+/** Monthly trigger (1st of the month): starts the new month tab unless it already exists. */
+function autoNewMonth() {
+  if (book_().getSheetByName(monthName_())) return;
   newMonth();
 }
 
-/** Rebuilds the layout of the current (leftmost) tab. Only use on an empty month — it clears the tab. */
-function rebuildCurrent() {
-  const sh = book_().getSheets()[0];
-  buildLayout_(sh, sh.getName());
+/* ------------------------------------------------------------------ */
+/* Month tabs                                                         */
+/* ------------------------------------------------------------------ */
+
+function monthName_() {
+  const tz = book_().getSpreadsheetTimeZone();
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return Utilities.formatDate(now, tz, 'MMMyy').toLowerCase() + ' - ' +
+         Utilities.formatDate(next, tz, 'MMMyy').toLowerCase();
+}
+
+/** Leftmost tab that isn't Portfolio/Trades/History/Rules. */
+function currentMonth_() {
+  const s = book_().getSheets()[0];
+  return SPECIAL_TABS.indexOf(s.getName()) === -1 ? s : null;
 }
 
 /** Adds a fresh month tab as the leftmost (current) sheet. */
 function newMonth() {
   const ss = book_();
-  const tz = ss.getSpreadsheetTimeZone();
-  const now = new Date();
-  const next = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
-  let name = Utilities.formatDate(now, tz, 'MMMyy').toLowerCase() + ' - ' +
-             Utilities.formatDate(next, tz, 'MMMyy').toLowerCase();
-  // avoid duplicate tab names
+  let name = monthName_();
   let n = 2;
   const base = name;
   while (ss.getSheetByName(name)) name = base + ' (' + n++ + ')';
 
   const sh = ss.insertSheet(name, 0);
-  buildLayout_(sh, name);
+  buildLayout_(sh, name, false);
 
   // Remove the default empty "Sheet1" if it's untouched
   const blank = ss.getSheetByName('Sheet1') || ss.getSheetByName('Лист1');
@@ -75,143 +156,476 @@ function newMonth() {
   ss.setActiveSheet(sh);
 }
 
-function buildLayout_(sh, title) {
+/** Re-applies the layout to the current tab, keeping its entries. */
+function rebuildCurrent() {
+  const sh = currentMonth_();
+  if (sh) buildLayout_(sh, sh.getName(), true);
+}
+
+function buildLayout_(sh, title, keepData) {
+  const data = keepData ? sh.getRange('A' + FIRST_ROW + ':E' + LAST_ROW).getValues() : null;
   sh.clear();
   sh.clearConditionalFormatRules();
+  sh.getCharts().forEach(function (c) { sh.removeChart(c); });
+  sh.getRange('A1:H' + LAST_ROW).clearDataValidations();
+  if (data) sh.getRange('A' + FIRST_ROW + ':E' + LAST_ROW).setValues(data);
 
   sh.getRange('A1').setValue(title + '  expenses').setFontSize(14).setFontWeight('bold');
-  sh.getRange('E1').setValue('1 доллар в тг');
-  sh.getRange('F1').setFormula('=GOOGLEFINANCE("CURRENCY:USDKZT")').setNumberFormat('#,##0.00');
 
   // Totals row
-  sh.getRange('A4').setValue('Income');
-  sh.getRange('B4').setFormula('=SUM(B5:B' + LAST_ROW + ')');
-  sh.getRange('C4').setValue('Expenses');
-  sh.getRange('D4').setFormula('=SUM(D5:D' + LAST_ROW + ')');
-  sh.getRange('E4').setValue('Left');
-  sh.getRange('F4').setFormula('=B4-D4');
-
-  // Styling
+  sh.getRange('A4:E4').setValues([['Income', '', 'Expenses', '', 'Category']]);
+  sh.getRange('B4').setFormula('=SUM(B' + FIRST_ROW + ':B' + LAST_ROW + ')');
+  sh.getRange('D4').setFormula('=SUM(D' + FIRST_ROW + ':D' + LAST_ROW + ')');
   sh.getRange('A4:B4').setBackground('#d9ead3');
-  sh.getRange('C4:D4').setBackground('#f4cccc');
-  sh.getRange('E4:F4').setBackground('#cfe2f3');
-  sh.getRange('A4:F4').setFontWeight('bold');
+  sh.getRange('C4:E4').setBackground('#f4cccc');
+  sh.getRange('A4:E4').setFontWeight('bold');
   sh.getRange('B4:B' + LAST_ROW).setNumberFormat('#,##0');
   sh.getRange('D4:D' + LAST_ROW).setNumberFormat('#,##0');
-  sh.getRange('F4').setNumberFormat('#,##0');
-  [180, 100, 240, 100, 120, 110].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+
+  // Category dropdown
+  sh.getRange(CAT_COL + FIRST_ROW + ':' + CAT_COL + LAST_ROW).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(CATEGORIES, true).setAllowInvalid(true).build());
+
+  // Summary on the right
+  sh.getRange('G1:G3').setValues([['1 доллар в тг'], ['Net worth'], ['Left this month']]);
+  sh.getRange('H1').setFormula('=GOOGLEFINANCE("CURRENCY:USDKZT")').setNumberFormat('#,##0.00');
+  sh.getRange('H2').setFormula('=NetWorthKZT').setNumberFormat('#,##0 "₸"');
+  sh.getRange('H3').setFormula('=B4-D4').setNumberFormat('#,##0 "₸"');
+  sh.getRange('G2:H3').setFontWeight('bold').setBackground('#cfe2f3');
+
+  const c0 = 6;
+  sh.getRange('G' + (c0 - 1) + ':H' + (c0 - 1)).setValues([['Spent by category', '₸']])
+    .setFontWeight('bold').setBackground('#f4cccc');
+  CATEGORIES.forEach(function (c, i) {
+    const row = c0 + i;
+    sh.getRange('G' + row).setValue(c);
+    sh.getRange('H' + row).setFormula('=SUMPRODUCT((' + CAT_COL + FIRST_ROW + ':' + CAT_COL + LAST_ROW +
+      '=G' + row + ')*D' + FIRST_ROW + ':D' + LAST_ROW + ')');
+  });
+  const cLast = c0 + CATEGORIES.length - 1;
+  sh.getRange('H' + c0 + ':H' + cLast).setNumberFormat('#,##0');
+
+  sh.insertChart(sh.newChart().asPieChart()
+    .addRange(sh.getRange('G' + c0 + ':H' + cLast))
+    .setOption('title', 'Where the money went')
+    .setOption('pieHole', 0.4)
+    .setOption('legend', { position: 'right' })
+    .setPosition(c0 - 1, 10, 0, 0)
+    .setOption('width', 460).setOption('height', 300)
+    .build());
+
+  [180, 100, 240, 100, 150, 20, 150, 110].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   sh.setFrozenRows(4);
 
-  // Red "Left" when negative
-  const rule = SpreadsheetApp.newConditionalFormatRule()
-    .whenNumberLessThan(0).setFontColor('#c5221f')
-    .setRanges([sh.getRange('F4')]).build();
-  sh.setConditionalFormatRules([rule]);
+  // Red when negative
+  sh.setConditionalFormatRules([
+    SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(0).setFontColor('#c5221f')
+      .setRanges([sh.getRange('H2:H3')]).build(),
+  ]);
+}
+
+/** Fills empty categories in the current month tab. */
+function categorizeCurrent() {
+  const sh = currentMonth_();
+  if (!sh) return;
+  const rng = sh.getRange('C' + FIRST_ROW + ':E' + LAST_ROW);
+  const v = rng.getValues();
+  let changed = false;
+  v.forEach(function (r) {
+    if (String(r[0]).trim() && !String(r[2]).trim()) { r[2] = classify_(r[0]); changed = true; }
+  });
+  if (changed) sh.getRange(CAT_COL + FIRST_ROW + ':' + CAT_COL + LAST_ROW).setValues(v.map(function (r) { return [r[2]]; }));
 }
 
 /* ------------------------------------------------------------------ */
-/* Portfolio                                                          */
+/* Categories: Rules tab + Claude                                     */
 /* ------------------------------------------------------------------ */
 
-// [ticker for GOOGLEFINANCE, name, shares, buy price per share]
-const US_STOCKS = [
-  ['NASDAQ:AMZN',  'Amazon',   5, 238],
-  ['NYSE:TSM',     'TSMC',     2, 316.82],
-  ['NASDAQ:META',  'Meta',     2, 590.51],
-  ['NASDAQ:AVGO',  'Broadcom', 2, 304.05],
-  ['NASDAQ:GOOGL', 'Google',   3, 302.74],
-  ['NASDAQ:NBIS',  'Nebius',   9, 125.09],
-];
-// KASE stocks: Google Finance has no KASE prices, so "Price now" is typed by hand (yellow cell)
-const KZ_STOCKS = [
-  ['KASE:KZAP', 'Kazatomprom', 16, 32411.93],
+// Starter keywords (lowercase, matched anywhere in the merchant name)
+const SEED_RULES = {
+  'Groceries': ['magnum', 'small', 'galmart', 'anvar', 'ramstore', 'metro', 'interfood', 'toimart', 'arbuz',
+                'fresh market', 'korzinka', 'grocer', 'продукт', 'супермаркет'],
+  'Cafe & restaurants': ['bahandi', 'kfc', 'mcdonald', 'burger', 'starbucks', 'coffee', 'кофе', 'cafe', 'кафе',
+                'salam bro', 'del papa', 'dodo', 'papa john', 'hardee', 'tanuki', 'cinnabon', 'restaurant',
+                'ресторан', 'lunch', 'обед', 'doner', 'донер', 'pizza', 'пицц', 'sushi'],
+  'Delivery': ['wolt', 'glovo', 'yandex eda', 'яндекс еда', 'chocofood', 'food delivery', 'delivery', 'доставка'],
+  'Transport': ['yandex go', 'yandex.go', 'yandex taxi', 'uklon', 'indriver', 'indrive', 'onay', 'taxi', 'такси',
+                'helios', 'sinooil', 'qazaq oil', 'gazprom', 'azs', 'азс', 'parking', 'парковк', 'transport', 'bus'],
+  'Shopping': ['technodom', 'sulpak', 'mechta', 'zara', 'h&m', 'lc waikiki', 'wildberries', 'ozon', 'lamoda',
+                'ikea', 'decathlon', 'uniqlo', 'temu', 'aliexpress', 'kaspi magazin', 'shop', 'store'],
+  'Health': ['apteka', 'аптека', 'europharma', 'sadyhan', 'biosfera', 'invivo', 'olymp', 'clinic', 'клиник',
+                'pharm', 'dentist', 'стоматолог'],
+  'Beauty': ['barber', 'haircut', 'стрижк', 'salon', 'салон', 'chop-chop', 'oldboy', 'nail', 'spa', 'cosmetic'],
+  'Bills & phone': ['beeline', 'kcell', 'activ', 'tele2', 'altel', 'kazakhtelecom', 'alseco', 'ерц', 'energo',
+                'коммунал', 'internet', 'интернет'],
+  'Subscriptions': ['apple.com', 'apple com', 'icloud', 'netflix', 'spotify', 'youtube', 'google', 'openai',
+                'chatgpt', 'anthropic', 'claude', 'yandex plus', 'kinopoisk', 'ivi', 'subscription', 'подписк'],
+  'Entertainment': ['kinopark', 'chaplin', 'cinema', 'кино', 'steam', 'playstation', 'ticketon', 'bowling', 'concert'],
+  'Sport': ['fitness', 'фитнес', 'gym', 'invictus', 'world class', 'pool', 'бассейн', 'sport'],
+  'Travel': ['air astana', 'flyarystan', 'scat', 'aviata', 'booking', 'airbnb', 'hotel', 'отель', 'chocotravel',
+                'qazaq air', 'ktzh', 'airport', 'аэропорт'],
+};
+
+function buildRules_() {
+  const ss = book_();
+  const sh = ss.getSheetByName('Rules') || ss.insertSheet('Rules', ss.getSheets().length);
+  sh.clear();
+  const rows = [];
+  Object.keys(SEED_RULES).forEach(function (cat) {
+    SEED_RULES[cat].forEach(function (kw) { rows.push([kw, cat, 'starter']); });
+  });
+  sh.getRange('A1:C1').setValues([['Keyword (lowercase, part of merchant name)', 'Category', 'Source']])
+    .setFontWeight('bold').setBackground('#cfe2f3');
+  sh.getRange(2, 1, rows.length, 3).setValues(rows);
+  sh.getRange('B2:B2000').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(CATEGORIES, true).setAllowInvalid(false).build());
+  sh.setFrozenRows(1);
+  [300, 170, 90].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange('E1').setValue('Longer keywords win. Source: starter = built in, ai = Claude guessed, you = you changed a category in a month tab.');
+}
+
+/** [[keyword, category]] sorted longest keyword first. */
+function rules_() {
+  const sh = book_().getSheetByName('Rules');
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues()
+    .map(function (r) { return [String(r[0]).trim().toLowerCase(), String(r[1]).trim()]; })
+    .filter(function (r) { return r[0] && r[1]; })
+    .sort(function (a, b) { return b[0].length - a[0].length; });
+}
+
+function addRule_(keyword, category, source) {
+  keyword = String(keyword || '').trim().toLowerCase();
+  if (!keyword || CATEGORIES.indexOf(category) === -1) return;
+  const ss = book_();
+  const sh = ss.getSheetByName('Rules') || (buildRules_(), ss.getSheetByName('Rules'));
+  const last = sh.getLastRow();
+  const keys = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues() : [];
+  const i = keys.findIndex(function (r) { return String(r[0]).trim().toLowerCase() === keyword; });
+  if (i !== -1) sh.getRange(i + 2, 2, 1, 2).setValues([[category, source]]);
+  else sh.getRange(last + 1, 1, 1, 3).setValues([[keyword, category, source]]);
+}
+
+/** "Magnum Almaty_12/07" → "Magnum Almaty" */
+function baseName_(label) {
+  return String(label || '').replace(/_\d{2}\/\d{2}$/, '').trim();
+}
+
+/** Picks a category for a merchant / expense name. */
+function classify_(name) {
+  const base = baseName_(name);
+  const n = base.toLowerCase();
+  if (!n) return '';
+  const rules = rules_();
+  for (let i = 0; i < rules.length; i++) {
+    if (n.indexOf(rules[i][0]) !== -1) return rules[i][1];
+  }
+  const ai = aiCategory_(base);
+  if (ai) {
+    if (ai !== 'Other') addRule_(n, ai, 'ai');
+    return ai;
+  }
+  return 'Other';
+}
+
+/**
+ * Asks Claude which category a merchant belongs to. Returns null when no API key is set or the call fails.
+ * Add the key once: Apps Script editor → Project Settings → Script Properties → ANTHROPIC_API_KEY.
+ */
+function aiCategory_(merchant) {
+  const key = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
+  if (!key) return null;
+  try {
+    const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      headers: {
+        'x-api-key': key,
+        'anthropic-version': '2026-10-21',
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
+      },
+      payload: JSON.stringify({
+        model: 'claude-opus-5-5',
+        max_tokens: 1024,
+        fallbacks: 'default',
+        output_config: {
+          effort: 'low',
+          format: {
+            type: 'json_schema',
+            schema: {
+              type: 'object',
+              properties: { category: { type: 'string', enum: CATEGORIES } },
+              required: ['category'],
+              additionalProperties: false,
+            },
+          },
+        },
+        system: 'You sort card payments made in Kazakhstan (Almaty / Astana) into budget categories. ' +
+                'You get the merchant name exactly as Apple Wallet or a bank shows it, often in caps, ' +
+                'with a city or branch, in English, Russian or Kazakh. Pick the single best category. ' +
+                'Use "Other" only when the name gives no clue.',
+        messages: [{ role: 'user', content: 'Merchant: ' + merchant }],
+      }),
+    });
+    if (res.getResponseCode() !== 200) {
+      console.warn('Claude API ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
+      return null;
+    }
+    const data = JSON.parse(res.getContentText());
+    if (data.stop_reason !== 'end_turn') return null;
+    const block = (data.content || []).find(function (b) { return b.type === 'text'; });
+    const cat = block && JSON.parse(block.text).category;
+    return CATEGORIES.indexOf(cat) !== -1 ? cat : null;
+  } catch (err) {
+    console.warn('Claude API error: ' + err);
+    return null;
+  }
+}
+
+/** Try it from the editor: Run → testAi */
+function testAi() {
+  ['MAGNUM CASH&CARRY ALMATY', 'YANDEX.GO', 'TOO KOFEMANIYA', 'IP SADYKOV', 'Steam Purchase'].forEach(function (m) {
+    console.log(m + ' → ' + (aiCategory_(m) || '(no key / failed)'));
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Portfolio (built from the Trades tab)                              */
+/* ------------------------------------------------------------------ */
+
+// Starting holdings, used only to seed the Trades tab the first time.
+// [ticker, name, market, shares, buy price per share ($ for US, ₸ for KZ)]
+const START_HOLDINGS = [
+  ['NASDAQ:AMZN',  'Amazon',      'US', 5,  238],
+  ['NYSE:TSM',     'TSMC',        'US', 2,  316.82],
+  ['NASDAQ:META',  'Meta',        'US', 2,  590.51],
+  ['NASDAQ:AVGO',  'Broadcom',    'US', 2,  304.05],
+  ['NASDAQ:GOOGL', 'Google',      'US', 3,  302.74],
+  ['NASDAQ:NBIS',  'Nebius',      'US', 9,  125.09],
+  ['KASE:KZAP',    'Kazatomprom', 'KZ', 16, 32411.93],
 ];
 
-/** Creates (or rebuilds) the "Portfolio" tab. Kept as the last tab so the website never writes into it. */
+function buildTrades_() {
+  const ss = book_();
+  const sh = ss.getSheetByName('Trades') || ss.insertSheet('Trades', ss.getSheets().length);
+  sh.clear();
+  sh.getRange('A1:G1').setValues([['Date', 'Buy/Sell', 'Ticker', 'Name', 'Market', 'Shares', 'Price per share']])
+    .setFontWeight('bold').setBackground('#cfe2f3');
+  const today = new Date();
+  const rows = START_HOLDINGS.map(function (h) { return [today, 'Buy', h[0], h[1], h[2], h[3], h[4]]; });
+  sh.getRange(2, 1, rows.length, 7).setValues(rows);
+  sh.getRange('A2:A1000').setNumberFormat('dd.mm.yyyy');
+  sh.getRange('B2:B1000').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['Buy', 'Sell'], true).build());
+  sh.getRange('E2:E1000').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['US', 'KZ'], true).build());
+  sh.getRange('G2:G1000').setNumberFormat('#,##0.00');
+  sh.setFrozenRows(1);
+  [100, 80, 130, 130, 70, 70, 120].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange('I1').setValue('Add a row for every buy or sell. Price: $ for US, ₸ for KZ. ' +
+    'US ticker like NASDAQ:AMZN or NYSE:TSM. The Portfolio tab updates by itself.');
+}
+
+/** Adds up Trades into holdings using average cost. */
+function holdings_() {
+  const sh = book_().getSheetByName('Trades');
+  const out = {};
+  if (!sh || sh.getLastRow() < 2) return [];
+  sh.getRange(2, 1, sh.getLastRow() - 1, 7).getValues().forEach(function (r) {
+    const ticker = String(r[2]).trim().toUpperCase();
+    const q = Number(r[5]), price = Number(r[6]);
+    if (!ticker || !(q > 0) || !(price >= 0)) return;
+    const h = out[ticker] || (out[ticker] = {
+      ticker: ticker, name: String(r[3] || ticker), market: String(r[4] || 'US').toUpperCase() === 'KZ' ? 'KZ' : 'US',
+      shares: 0, cost: 0, realized: 0,
+    });
+    if (String(r[1]).toLowerCase() === 'sell') {
+      const sold = Math.min(q, h.shares);
+      if (!sold) return;
+      const avg = h.cost / h.shares;
+      h.realized += (price - avg) * sold;
+      h.cost -= avg * sold;
+      h.shares -= sold;
+    } else {
+      h.shares += q;
+      h.cost += q * price;
+    }
+  });
+  return Object.keys(out).map(function (k) { return out[k]; });
+}
+
+/** Creates (or rebuilds) the "Portfolio" tab from Trades. Keeps your typed KZ prices and cash. */
 function buildPortfolio() {
   const ss = book_();
+  if (!ss.getSheetByName('Trades')) buildTrades_();
   const sh = ss.getSheetByName('Portfolio') || ss.insertSheet('Portfolio', ss.getSheets().length);
+
+  // Remember hand-typed values before clearing
+  const keepPrice = {};
+  if (sh.getLastRow() > 0) {
+    sh.getRange(1, 1, sh.getLastRow(), 6).getValues().forEach(function (r) {
+      if (/^KASE:/i.test(String(r[0])) && Number(r[5]) > 0) keepPrice[String(r[0]).toUpperCase()] = Number(r[5]);
+    });
+  }
+  let cash = 0;
+  try { cash = Number(ss.getRangeByName('CashKZT').getValue()) || 0; } catch (err) {}
+
   sh.clear();
   sh.clearConditionalFormatRules();
 
-  const head = ['Ticker', 'Name', 'Shares', 'Buy price', 'Cost', 'Price now', 'Value', 'Profit', 'Profit %'];
+  const all = holdings_();
+  const us = all.filter(function (h) { return h.market === 'US' && h.shares > 0; });
+  const kz = all.filter(function (h) { return h.market === 'KZ' && h.shares > 0; });
+  let realUS = 0, realKZ = 0;
+  all.forEach(function (h) { if (h.market === 'US') realUS += h.realized; else realKZ += h.realized; });
+
+  const head = ['Ticker', 'Name', 'Shares', 'Avg buy price', 'Cost', 'Price now', 'Value', 'Profit', 'Profit %'];
   sh.getRange('A1').setValue('Stock portfolio').setFontSize(14).setFontWeight('bold');
   sh.getRange('E1').setValue('1 доллар в тг');
   sh.getRange('F1').setFormula('=GOOGLEFINANCE("CURRENCY:USDKZT")').setNumberFormat('#,##0.00');
 
-  // US block
-  let r = 3;
-  sh.getRange(r, 1).setValue('US stocks ($)').setFontWeight('bold');
-  r++;
-  sh.getRange(r, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#cfe2f3');
-  const usFirst = r + 1;
-  US_STOCKS.forEach(function (s, i) {
-    const row = usFirst + i;
-    sh.getRange(row, 1, 1, 4).setValues([[s[0], s[1], s[2], s[3]]]);
-    sh.getRange(row, 5).setFormula('=C' + row + '*D' + row);
-    sh.getRange(row, 6).setFormula('=GOOGLEFINANCE("' + s[0] + '")');
-    sh.getRange(row, 7).setFormula('=C' + row + '*F' + row);
-    sh.getRange(row, 8).setFormula('=G' + row + '-E' + row);
-    sh.getRange(row, 9).setFormula('=H' + row + '/E' + row);
-  });
-  const usLast = usFirst + US_STOCKS.length - 1;
-  const usTot = usLast + 1;
-  sh.getRange(usTot, 1).setValue('Total US');
-  ['E', 'G', 'H'].forEach(function (c) { sh.getRange(c + usTot).setFormula('=SUM(' + c + usFirst + ':' + c + usLast + ')'); });
-  sh.getRange('I' + usTot).setFormula('=H' + usTot + '/E' + usTot);
-  sh.getRange(usTot, 1, 1, head.length).setFontWeight('bold').setBackground('#eeeeee');
-  sh.getRange('D' + usFirst + ':H' + usTot).setNumberFormat('$#,##0.00');
+  function block(startRow, title, color, list, fmt, priceCell) {
+    sh.getRange(startRow, 1).setValue(title).setFontWeight('bold');
+    sh.getRange(startRow + 1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground(color);
+    const first = startRow + 2;
+    list.forEach(function (h, i) {
+      const row = first + i;
+      sh.getRange(row, 1, 1, 4).setValues([[h.ticker, h.name, h.shares, h.cost / h.shares]]);
+      sh.getRange(row, 5).setFormula('=C' + row + '*D' + row);
+      priceCell(sh.getRange(row, 6), h);
+      sh.getRange(row, 7).setFormula('=C' + row + '*F' + row);
+      sh.getRange(row, 8).setFormula('=G' + row + '-E' + row);
+      sh.getRange(row, 9).setFormula('=IFERROR(H' + row + '/E' + row + ')');
+    });
+    const tot = first + list.length;
+    sh.getRange(tot, 1).setValue('Total');
+    ['E', 'G', 'H'].forEach(function (c) {
+      sh.getRange(c + tot).setFormula(list.length ? '=SUM(' + c + first + ':' + c + (tot - 1) + ')' : '=0');
+    });
+    sh.getRange('I' + tot).setFormula('=IFERROR(H' + tot + '/E' + tot + ')');
+    sh.getRange(tot, 1, 1, head.length).setFontWeight('bold').setBackground('#eeeeee');
+    sh.getRange('D' + first + ':H' + tot).setNumberFormat(fmt);
+    sh.getRange('I' + first + ':I' + tot).setNumberFormat('0.0%');
+    return { first: first, tot: tot };
+  }
 
-  // KZ block
-  r = usTot + 2;
-  sh.getRange(r, 1).setValue('KZ stocks (₸)').setFontWeight('bold');
-  r++;
-  sh.getRange(r, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#d9ead3');
-  const kzFirst = r + 1;
-  KZ_STOCKS.forEach(function (s, i) {
-    const row = kzFirst + i;
-    sh.getRange(row, 1, 1, 4).setValues([[s[0], s[1], s[2], s[3]]]);
-    sh.getRange(row, 5).setFormula('=C' + row + '*D' + row);
-    sh.getRange(row, 6).setValue(s[3]).setBackground('#fff2cc')
+  const U = block(4, 'US stocks ($)', '#cfe2f3', us, '$#,##0.00', function (cell, h) {
+    cell.setFormula('=GOOGLEFINANCE("' + h.ticker + '")');
+  });
+  const K = block(U.tot + 2, 'KZ stocks (₸)', '#d9ead3', kz, '#,##0 "₸"', function (cell, h) {
+    cell.setValue(keepPrice[h.ticker] || h.cost / h.shares).setBackground('#fff2cc')
       .setNote('Type the current price in tenge (from Kaspi / kase.kz)');
-    sh.getRange(row, 7).setFormula('=C' + row + '*F' + row);
-    sh.getRange(row, 8).setFormula('=G' + row + '-E' + row);
-    sh.getRange(row, 9).setFormula('=H' + row + '/E' + row);
   });
-  const kzLast = kzFirst + KZ_STOCKS.length - 1;
-  const kzTot = kzLast + 1;
-  sh.getRange(kzTot, 1).setValue('Total KZ');
-  ['E', 'G', 'H'].forEach(function (c) { sh.getRange(c + kzTot).setFormula('=SUM(' + c + kzFirst + ':' + c + kzLast + ')'); });
-  sh.getRange('I' + kzTot).setFormula('=H' + kzTot + '/E' + kzTot);
-  sh.getRange(kzTot, 1, 1, head.length).setFontWeight('bold').setBackground('#eeeeee');
-  sh.getRange('D' + kzFirst + ':H' + kzTot).setNumberFormat('#,##0 "₸"');
 
-  // Grand total in tenge
-  const g = kzTot + 2;
-  sh.getRange(g, 1, 1, 2).setValues([['Whole portfolio (₸)', '']]).setFontWeight('bold');
-  sh.getRange(g + 1, 1).setValue('Cost');
-  sh.getRange(g + 1, 2).setFormula('=E' + usTot + '*F1+E' + kzTot);
-  sh.getRange(g + 2, 1).setValue('Value');
-  sh.getRange(g + 2, 2).setFormula('=G' + usTot + '*F1+G' + kzTot);
-  sh.getRange(g + 3, 1).setValue('Profit');
-  sh.getRange(g + 3, 2).setFormula('=B' + (g + 2) + '-B' + (g + 1));
-  sh.getRange(g + 4, 1).setValue('Profit %');
-  sh.getRange(g + 4, 2).setFormula('=B' + (g + 3) + '/B' + (g + 1));
+  // Whole portfolio + net worth, in tenge
+  const g = K.tot + 2;
+  sh.getRange(g, 1).setValue('Whole portfolio (₸)').setFontWeight('bold');
+  const lines = [
+    ['Cost',                   '=E' + U.tot + '*F1+E' + K.tot],
+    ['Value',                  '=G' + U.tot + '*F1+G' + K.tot],
+    ['Profit (holding)',       '=B' + (g + 2) + '-B' + (g + 1)],
+    ['Profit %',               '=IFERROR(B' + (g + 3) + '/B' + (g + 1) + ')'],
+    ['Realized profit (sold)', '=C' + (g + 5) + '*F1+D' + (g + 5)],
+  ];
+  lines.forEach(function (l, i) {
+    sh.getRange(g + 1 + i, 1).setValue(l[0]);
+    sh.getRange(g + 1 + i, 2).setFormula(l[1]);
+  });
+  sh.getRange(g + 5, 3, 1, 2).setValues([[realUS, realKZ]]);
+  sh.getRange('C' + (g + 5)).setNumberFormat('$#,##0.00').setNote('Realized on US sells, $');
+  sh.getRange('D' + (g + 5)).setNumberFormat('#,##0 "₸"').setNote('Realized on KZ sells, ₸');
   sh.getRange('B' + (g + 1) + ':B' + (g + 3)).setNumberFormat('#,##0 "₸"');
   sh.getRange('B' + (g + 4)).setNumberFormat('0.0%');
-  sh.getRange(g + 1, 1, 4, 2).setBackground('#fff2cc');
+  sh.getRange('B' + (g + 5)).setNumberFormat('#,##0 "₸"');
+  sh.getRange(g + 1, 1, 5, 2).setBackground('#fff2cc');
 
-  sh.getRange('I' + usFirst + ':I' + kzTot).setNumberFormat('0.0%');
+  const cashRow = g + 7, nwRow = g + 8;
+  sh.getRange(cashRow, 1).setValue('Cash & bank (₸)');
+  sh.getRange(cashRow, 2).setValue(cash).setNumberFormat('#,##0 "₸"').setBackground('#fff2cc')
+    .setNote('Type all your cash + card balances in tenge');
+  sh.getRange(nwRow, 1).setValue('Net worth (₸)').setFontWeight('bold');
+  sh.getRange(nwRow, 2).setFormula('=B' + (g + 2) + '+B' + cashRow).setNumberFormat('#,##0 "₸"').setFontWeight('bold');
+
+  ss.setNamedRange('PortfolioValueKZT', sh.getRange('B' + (g + 2)));
+  ss.setNamedRange('CashKZT', sh.getRange('B' + cashRow));
+  ss.setNamedRange('NetWorthKZT', sh.getRange('B' + nwRow));
+
+  // Net worth at the top
+  sh.getRange('A2').setValue('Net worth').setFontWeight('bold');
+  sh.getRange('B2').setFormula('=NetWorthKZT').setNumberFormat('#,##0 "₸"').setFontWeight('bold').setFontSize(14);
 
   // Green profit, red loss
-  const pl = [sh.getRange('H' + usFirst + ':I' + kzTot), sh.getRange('B' + (g + 3) + ':B' + (g + 4))];
+  const pl = [sh.getRange('H' + U.first + ':I' + K.tot), sh.getRange('B' + (g + 3) + ':B' + (g + 5))];
   sh.setConditionalFormatRules([
     SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(0).setFontColor('#c5221f').setRanges(pl).build(),
     SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThan(0).setFontColor('#188038').setRanges(pl).build(),
   ]);
 
-  [120, 120, 70, 100, 110, 100, 110, 100, 80].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  [140, 130, 70, 110, 110, 100, 110, 100, 80].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.setFrozenRows(2);
+}
+
+/* ------------------------------------------------------------------ */
+/* History (daily net worth log + chart)                              */
+/* ------------------------------------------------------------------ */
+
+function buildHistory_() {
+  const ss = book_();
+  const sh = ss.getSheetByName('History') || ss.insertSheet('History', ss.getSheets().length);
+  sh.clear();
+  sh.getCharts().forEach(function (c) { sh.removeChart(c); });
+  sh.getRange('A1:D1').setValues([['Date', 'Portfolio (₸)', 'Cash (₸)', 'Net worth (₸)']])
+    .setFontWeight('bold').setBackground('#cfe2f3');
+  sh.getRange('A2:A3000').setNumberFormat('dd.mm.yyyy');
+  sh.getRange('B2:D3000').setNumberFormat('#,##0');
   sh.setFrozenRows(1);
+  [100, 130, 130, 130].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.insertChart(sh.newChart().asLineChart()
+    .addRange(sh.getRange('A1:A3000'))
+    .addRange(sh.getRange('B1:B3000'))
+    .addRange(sh.getRange('D1:D3000'))
+    .setNumHeaders(1)
+    .setOption('title', 'Net worth & portfolio (₸)')
+    .setOption('legend', { position: 'bottom' })
+    .setOption('width', 640).setOption('height', 340)
+    .setPosition(2, 6, 0, 0)
+    .build());
+}
+
+/** Daily trigger: writes today's portfolio value, cash and net worth to History. */
+function logDaily() {
+  const ss = book_();
+  if (!ss.getSheetByName('History')) buildHistory_();
+  const sh = ss.getSheetByName('History');
+  SpreadsheetApp.flush();
+  const val = function (n) { try { return Number(ss.getRangeByName(n).getValue()) || 0; } catch (e) { return 0; } };
+  const pv = val('PortfolioValueKZT');
+  if (!pv) return; // prices not loaded yet — skip rather than log a fake drop
+  const row = [Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd'), pv, val('CashKZT'), val('NetWorthKZT')];
+  const date = new Date(row[0] + 'T12:00:00');
+  row[0] = date;
+
+  const last = sh.getLastRow();
+  const lastDate = last > 1 ? sh.getRange(last, 1).getValue() : null;
+  const same = lastDate instanceof Date && lastDate.toDateString() === date.toDateString();
+  sh.getRange(same ? last : last + 1, 1, 1, 4).setValues([row]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tab order                                                          */
+/* ------------------------------------------------------------------ */
+
+function orderTabs_() {
+  const ss = book_();
+  SPECIAL_TABS.forEach(function (name) {
+    const s = ss.getSheetByName(name);
+    if (!s) return;
+    ss.setActiveSheet(s);
+    ss.moveActiveSheet(ss.getSheets().length);
+  });
+  const cur = ss.getSheets()[0];
+  if (cur) ss.setActiveSheet(cur);
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,22 +636,26 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   try {
     if (SECRET && p.key !== SECRET) throw new Error('Wrong key');
-    const sh = book_().getSheets()[0]; // leftmost tab = current month
+    const type = /^income$/i.test(p.type || '') ? 'Income' : 'Expense';
+    const sh = currentMonth_();
+    if (!sh) throw new Error('No month tab — run setupAll');
+    // Pick the category before taking the lock (may call Claude)
+    const category = type === 'Expense' ? classify_(p.name) : '';
     const lock = LockService.getScriptLock();
     lock.waitLock(10000);
     let label;
     try {
-      label = addEntry_(sh, p.type || 'Expense', p.name, p.amount);
+      label = addEntry_(sh, type, p.name, p.amount, category);
     } finally {
       lock.releaseLock();
     }
-    return json_({ success: true, row: label });
+    return json_({ success: true, row: label, type: type, category: category });
   } catch (err) {
     return json_({ success: false, message: err.message });
   }
 }
 
-/** POST (used by the iPhone Apple Pay automation): form fields or a JSON body with name, amount. */
+/** POST (used by the iPhone Apple Pay automation): form fields or a JSON body with name, amount, type. */
 function doPost(e) {
   const p = Object.assign({}, (e && e.parameter) || {});
   try {
@@ -247,7 +665,7 @@ function doPost(e) {
 }
 
 /** Writes one entry into the next empty row of the right column pair. Returns the label written. */
-function addEntry_(sh, type, name, amount) {
+function addEntry_(sh, type, name, amount, category) {
   const cols = COLUMNS[type];
   if (!cols) throw new Error('Unknown type: ' + type);
   name = String(name || '').trim();
@@ -261,9 +679,13 @@ function addEntry_(sh, type, name, amount) {
   if (offset === -1) throw new Error('Sheet is full — start a new month');
 
   const row = FIRST_ROW + offset;
+  if (type === 'Income') {
+    sh.getRange(nameCol + row + ':' + amtCol + row).setValues([[name, value]]);
+    return name;
+  }
   const tz = book_().getSpreadsheetTimeZone();
-  const label = type === 'Income' ? name : name + '_' + Utilities.formatDate(new Date(), tz, 'MM/dd');
-  sh.getRange(nameCol + row + ':' + amtCol + row).setValues([[label, value]]);
+  const label = name + '_' + Utilities.formatDate(new Date(), tz, 'MM/dd');
+  sh.getRange('C' + row + ':E' + row).setValues([[label, value, category || '']]);
   return label;
 }
 
