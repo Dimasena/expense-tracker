@@ -243,7 +243,7 @@ function categorizeCurrent() {
 
 // Starter keywords (lowercase, matched anywhere in the merchant name)
 const SEED_RULES = {
-  'Groceries': ['magnum', 'small', 'galmart', 'anvar', 'ramstore', 'metro', 'interfood', 'toimart', 'arbuz',
+  'Groceries': ['daily', 'magnum', 'small', 'galmart', 'anvar', 'ramstore', 'metro', 'interfood', 'toimart', 'arbuz',
                 'fresh market', 'korzinka', 'grocer', 'продукт', 'супермаркет'],
   'Cafe & restaurants': ['bahandi', 'kfc', 'mcdonald', 'burger', 'starbucks', 'coffee', 'кофе', 'cafe', 'кафе',
                 'salam bro', 'del papa', 'dodo', 'papa john', 'hardee', 'tanuki', 'cinnabon', 'restaurant',
@@ -306,9 +306,9 @@ function addRule_(keyword, category, source) {
   else sh.getRange(last + 1, 1, 1, 3).setValues([[keyword, category, source]]);
 }
 
-/** "Magnum Almaty_12/07" → "Magnum Almaty" */
+/** "Magnum Almaty_12/07" or "Daily Forum_12/07 (ice cream)" → the merchant part */
 function baseName_(label) {
-  return String(label || '').replace(/_\d{2}\/\d{2}$/, '').trim();
+  return String(label || '').replace(/_\d{2}\/\d{2}.*$/, '').trim();
 }
 
 /** Picks a category for a merchant / expense name. */
