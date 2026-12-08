@@ -51,7 +51,7 @@ function onOpen(e) {
       .addItem('Start new month', 'newMonth')
       .addItem('Categorize this month', 'categorizeCurrent')
       .addItem('Rebuild portfolio from Trades', 'buildPortfolio')
-      .addItem('Log net worth now', 'logDaily')
+      .addItem('Rebuild history', 'rebuildHistory')
       .addToUi();
   } catch (err) {}
 }
@@ -73,7 +73,6 @@ function setupAll() {
   if (!ss.getSheetByName('Rules')) buildRules_();
   if (!ss.getSheetByName('Trades')) buildTrades_();
   buildPortfolio();
-  if (!ss.getSheetByName('History')) buildHistory_();
   orderTabs_();
 
   const cur = currentMonth_();
@@ -91,7 +90,7 @@ function onEditInstalled(e) {
   if (!e || !e.range) return;
   const sh = e.range.getSheet();
   const name = sh.getName();
-  if (name === 'Trades') { if (e.range.getRow() > 1) buildPortfolio(); return; }
+  if (name === 'Trades') { if (e.range.getRow() > 1) { buildPortfolio(); scheduleHistory_(); } return; }
   if (SPECIAL_TABS.indexOf(name) !== -1) return;
 
   const r0 = Math.max(e.range.getRow(), FIRST_ROW);
@@ -514,8 +513,9 @@ function buildPortfolio() {
     cell.setFormula('=GOOGLEFINANCE("' + h.ticker + '")');
   });
   const K = block(U.tot + 2, 'KZ stocks (₸)', '#d9ead3', kz, '#,##0 "₸"', function (cell, h) {
-    cell.setValue(keepPrice[h.ticker] || h.cost / h.shares).setBackground('#fff2cc')
-      .setNote('Type the current price in tenge (from Kaspi / kase.kz)');
+    const live = kaseNow_(h.ticker);
+    cell.setValue(live || keepPrice[h.ticker] || h.cost / h.shares)
+      .setNote(live ? 'From kase.kz, updated daily' : 'kase.kz unavailable — type the current price in tenge');
   });
 
   // Whole portfolio + net worth, in tenge
@@ -570,46 +570,233 @@ function buildPortfolio() {
 /* History (daily net worth log + chart)                              */
 /* ------------------------------------------------------------------ */
 
+const HISTORY_HEAD = ['Date', 'Invested (₸)', 'Portfolio (₸)', 'Profit incl. sold (₸)', 'Cash (₸)',
+  'Moving between brokers (₸)', 'Net worth (₸)'];
+
 function buildHistory_() {
   const ss = book_();
   const sh = ss.getSheetByName('History') || ss.insertSheet('History', ss.getSheets().length);
   sh.clear();
   sh.getCharts().forEach(function (c) { sh.removeChart(c); });
-  sh.getRange('A1:D1').setValues([['Date', 'Portfolio (₸)', 'Cash (₸)', 'Net worth (₸)']])
-    .setFontWeight('bold').setBackground('#cfe2f3');
-  sh.getRange('A2:A3000').setNumberFormat('dd.mm.yyyy');
-  sh.getRange('B2:D3000').setNumberFormat('#,##0');
+  sh.getRange(1, 1, 1, HISTORY_HEAD.length).setValues([HISTORY_HEAD])
+    .setFontWeight('bold').setBackground('#cfe2f3').setWrap(true);
+  sh.getRange('A2:A5000').setNumberFormat('dd.mm.yyyy');
+  sh.getRange('B2:G5000').setNumberFormat('#,##0');
   sh.setFrozenRows(1);
-  [100, 130, 130, 130].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  [100, 120, 120, 130, 100, 130, 120].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange('F1').setNote('Money on its way from one broker to another: a sale whose money paid for ' +
+    'a buy at another broker within 7 days. Plus = sold, not bought yet. Minus = bought before the sale arrived.');
   sh.insertChart(sh.newChart().asLineChart()
-    .addRange(sh.getRange('A1:A3000'))
-    .addRange(sh.getRange('B1:B3000'))
-    .addRange(sh.getRange('D1:D3000'))
+    .addRange(sh.getRange('A1:A5000'))
+    .addRange(sh.getRange('B1:C5000'))
+    .addRange(sh.getRange('G1:G5000'))
     .setNumHeaders(1)
-    .setOption('title', 'Net worth & portfolio (₸)')
+    .setOption('title', 'Invested vs worth (₸)')
     .setOption('legend', { position: 'bottom' })
-    .setOption('width', 640).setOption('height', 340)
-    .setPosition(2, 6, 0, 0)
+    .setOption('width', 680).setOption('height', 360)
+    .setPosition(2, 9, 0, 0)
     .build());
 }
 
-/** Daily trigger: writes today's portfolio value, cash and net worth to History. */
+/** Past prices { 'yyyy-MM-dd': price }: KZ from KASE in ₸, US from Yahoo in $ (NYSE:BRK.B → BRK-B). */
+function pastPrices_(ticker, kz, from) {
+  if (kz) return kaseCloses_(ticker.replace(/^[A-Z]+:/i, ''), from);
+  return closes_(ticker.replace(/^[A-Z]+:/i, '').replace('.', '-'), from);
+}
+
+function fetchJson_(url) {
+  const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (res.getResponseCode() !== 200) throw new Error('Price fetch failed: ' + url + ' (' + res.getResponseCode() + ')');
+  return JSON.parse(res.getContentText());
+}
+
+/** Daily closes in ₸ from kase.kz. */
+function kaseCloses_(symbol, from) {
+  const r = fetchJson_('https://kase.kz/tv-charts/securities/history?resolution=D&symbol=' + encodeURIComponent(symbol) +
+    '&from=' + Math.floor(from.getTime() / 1000 - 86400 * 7) + '&to=' + Math.floor(Date.now() / 1000 + 86400));
+  const out = {};
+  (r.t || []).forEach(function (t, i) {
+    if (r.c[i] != null) out[Utilities.formatDate(new Date(t * 1000), 'Asia/Almaty', 'yyyy-MM-dd')] = r.c[i];
+  });
+  return out;
+}
+
+/** Latest KASE price in ₸, or 0 if it can't be fetched. */
+function kaseNow_(ticker) {
+  try {
+    const r = fetchJson_('https://kase.kz/api/instruments/trade-info/' + encodeURIComponent(ticker.replace(/^[A-Z]+:/i, '')));
+    return Number(r[0] && r[0].price) || 0;
+  } catch (err) { return 0; }
+}
+
+/** Daily closes { 'yyyy-MM-dd': price } from Yahoo, starting at the from date. */
+function closes_(symbol, from) {
+  const r = fetchJson_('https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(symbol) +
+    '?interval=1d&period1=' + Math.floor(from.getTime() / 1000 - 86400 * 7) +
+    '&period2=' + Math.floor(Date.now() / 1000 + 86400)).chart.result[0];
+  const tz = r.meta.exchangeTimezoneName || 'UTC';
+  const out = {};
+  (r.timestamp || []).forEach(function (t, i) {
+    const c = r.indicators.quote[0].close[i];
+    if (c != null) out[Utilities.formatDate(new Date(t * 1000), tz, 'yyyy-MM-dd')] = c;
+  });
+  return out;
+}
+
+/**
+ * Money moving between brokers, per day in ₸. A sale at one broker (KZ ↔ US) whose money
+ * paid for buys at the other within 7 days: between the two dates the money is counted
+ * once — plus if sold first (money on the way), minus if bought first (paid in advance).
+ */
+function brokerFloat_(trades, fxOn, day) {
+  const out = {};
+  const days = function (a, b) { return Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5); };
+  const kzt = function (x) { return x.q * x.p * (x.kz ? 1 : fxOn(x.d)); };
+  const buys = trades.filter(function (x) { return !x.sell; }).map(function (x) { return { x: x, left: kzt(x) }; });
+  trades.filter(function (x) { return x.sell; }).forEach(function (s) {
+    let left = kzt(s);
+    buys.filter(function (b) { return b.x.kz !== s.kz && b.left > 0 && b.x.d !== s.d && Math.abs(days(s.d, b.x.d)) <= 7; })
+      .sort(function (a, b) { return Math.abs(days(s.d, a.x.d)) - Math.abs(days(s.d, b.x.d)); })
+      .forEach(function (b) {
+        const f = Math.min(left, b.left);
+        if (!(f > 0)) return;
+        left -= f; b.left -= f;
+        const from = s.d < b.x.d ? s.d : b.x.d, to = s.d < b.x.d ? b.x.d : s.d, sign = s.d < b.x.d ? 1 : -1;
+        for (let d = new Date(from + 'T12:00:00'); day(d) < to; d.setDate(d.getDate() + 1)) {
+          out[day(d)] = (out[day(d)] || 0) + sign * f;
+        }
+      });
+  });
+  return out;
+}
+
+/**
+ * Rebuilds the whole History tab from Trades + past market prices (US from Yahoo, KZ from KASE),
+ * so editing a trade changes the past too. Cash you logged on a day is kept.
+ * Today's row uses the live Portfolio numbers.
+ */
+function rebuildHistory() {
+  const ss = book_();
+  const tz = ss.getSpreadsheetTimeZone();
+  const day = function (d) { return Utilities.formatDate(d, tz, 'yyyy-MM-dd'); };
+  const tr = ss.getSheetByName('Trades');
+  if (!tr || tr.getLastRow() < 2) return;
+
+  // Cash per day as it was logged (cash can't be rebuilt from Trades)
+  const cash = {};
+  let sh = ss.getSheetByName('History');
+  if (sh && sh.getLastRow() > 1) {
+    const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    const ci = head.indexOf('Cash (₸)');
+    if (ci > 0) sh.getRange(2, 1, sh.getLastRow() - 1, ci + 1).getValues().forEach(function (r) {
+      if (r[0] instanceof Date) cash[day(r[0])] = Number(r[ci]) || 0;
+    });
+    if (head.join('|') !== HISTORY_HEAD.join('|')) buildHistory_();
+  } else {
+    buildHistory_();
+  }
+  sh = ss.getSheetByName('History');
+
+  // Trades, oldest first
+  const trades = tr.getRange(2, 1, tr.getLastRow() - 1, 7).getValues()
+    .filter(function (r) { return r[0] instanceof Date && String(r[2]).trim() && Number(r[5]) > 0; })
+    .map(function (r) {
+      return { d: day(r[0]), sell: /sell/i.test(r[1]), t: String(r[2]).trim().toUpperCase(),
+               kz: /^KZ$/i.test(r[4]), q: Number(r[5]), p: Number(r[6]) || 0 };
+    })
+    .sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+  if (!trades.length) return;
+
+  const first = new Date(trades[0].d + 'T12:00:00');
+  const fx = closes_('KZT=X', first);
+  const fxOn = function (k) {
+    for (let d = new Date(k + 'T12:00:00'), i = 0; i < 10; i++, d.setDate(d.getDate() - 1)) if (fx[day(d)]) return fx[day(d)];
+    return 0;
+  };
+  const px = {};
+  trades.forEach(function (x) {
+    if (px[x.t]) return;
+    try { px[x.t] = pastPrices_(x.t, x.kz, first); } catch (err) { if (x.kz) px[x.t] = {}; else throw err; }
+  });
+  const moving = brokerFloat_(trades, fxOn, day);
+
+  const hold = {}, lastPx = {};
+  let lastFx = 0, realUSD = 0, realKZT = 0, ti = 0;
+  const rows = [];
+  const today = day(new Date());
+  for (let d = new Date(first); day(d) <= today; d.setDate(d.getDate() + 1)) {
+    const k = day(d);
+    if (fx[k]) lastFx = fx[k];
+    while (ti < trades.length && trades[ti].d <= k) {
+      const x = trades[ti++];
+      const h = hold[x.t] || (hold[x.t] = { q: 0, cost: 0, kz: x.kz });
+      if (x.sell) {
+        const n = Math.min(x.q, h.q);
+        if (n) {
+          const avg = h.cost / h.q;
+          if (h.kz) realKZT += (x.p - avg) * n; else realUSD += (x.p - avg) * n;
+          h.cost -= avg * n; h.q -= n;
+        }
+      } else { h.q += x.q; h.cost += x.q * x.p; }
+    }
+    let invested = 0, value = 0;
+    Object.keys(hold).forEach(function (t) {
+      const h = hold[t];
+      if (px[t][k]) lastPx[t] = px[t][k];
+      if (!h.q) return;
+      const p = lastPx[t] || h.cost / h.q; // KZ in ₸, US in $
+      invested += h.kz ? h.cost : h.cost * lastFx;
+      value += h.kz ? p * h.q : p * h.q * lastFx;
+    });
+    const profit = value - invested + realUSD * lastFx + realKZT;
+    const c = cash[k] || 0, m = Math.round(moving[k] || 0);
+    rows.push([new Date(k + 'T12:00:00'), invested, value, profit, c, m, value + c + m]);
+  }
+
+  // Today: use the live Portfolio tab so it matches exactly
+  SpreadsheetApp.flush();
+  const val = function (n) { try { return Number(ss.getRangeByName(n).getValue()) || 0; } catch (e) { return 0; } };
+  const live = val('PortfolioValueKZT');
+  if (live && rows.length) {
+    const t = rows[rows.length - 1];
+    t[3] += live - t[2]; t[2] = live; t[4] = val('CashKZT'); t[6] = live + t[4] + t[5];
+  }
+
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, HISTORY_HEAD.length).clearContent();
+  sh.getRange(2, 1, rows.length, HISTORY_HEAD.length).setValues(rows);
+}
+
+/** Daily trigger: refreshes KZ prices + Portfolio, then History (or just logs today if prices can't be fetched). */
 function logDaily() {
+  try { buildPortfolio(); } catch (err) { console.warn(err); }
+  try { rebuildHistory(); return; } catch (err) { console.warn(err); }
   const ss = book_();
   if (!ss.getSheetByName('History')) buildHistory_();
   const sh = ss.getSheetByName('History');
   SpreadsheetApp.flush();
   const val = function (n) { try { return Number(ss.getRangeByName(n).getValue()) || 0; } catch (e) { return 0; } };
   const pv = val('PortfolioValueKZT');
-  if (!pv) return; // prices not loaded yet — skip rather than log a fake drop
-  const row = [Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd'), pv, val('CashKZT'), val('NetWorthKZT')];
-  const date = new Date(row[0] + 'T12:00:00');
-  row[0] = date;
-
+  if (!pv) return;
+  const date = new Date(Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd') + 'T12:00:00');
   const last = sh.getLastRow();
   const lastDate = last > 1 ? sh.getRange(last, 1).getValue() : null;
   const same = lastDate instanceof Date && lastDate.toDateString() === date.toDateString();
-  sh.getRange(same ? last : last + 1, 1, 1, 4).setValues([row]);
+  const prev = last > 1 ? sh.getRange(last, 1, 1, HISTORY_HEAD.length).getValues()[0] : [];
+  sh.getRange(same ? last : last + 1, 1, 1, HISTORY_HEAD.length)
+    .setValues([[date, prev[1] || '', pv, prev[3] || '', val('CashKZT'), 0, val('NetWorthKZT')]]);
+}
+
+/** After a Trades edit: rebuild History once, a minute later (so typing a whole row triggers one rebuild). */
+function scheduleHistory_() {
+  const busy = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'historyLater'; });
+  if (!busy) ScriptApp.newTrigger('historyLater').timeBased().after(60 * 1000).create();
+}
+
+function historyLater() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'historyLater') ScriptApp.deleteTrigger(t);
+  });
+  rebuildHistory();
 }
 
 /* ------------------------------------------------------------------ */
