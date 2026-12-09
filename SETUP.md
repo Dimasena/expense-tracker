@@ -11,7 +11,7 @@ Website / iPhone → Google Apps Script → Google Sheet "Personal Finances".
   Change a category in the dropdown and that merchant is remembered (Rules, source `you`).
 - Right side of each month tab: USD rate, **Net worth**, Left this month, spending by category + donut chart.
 - A new month tab is created automatically on the 1st at 06:00 (or menu **Budget → Start new month**).
-- **Trades** tab: one row per buy/sell (price in $ for US, ₸ for KZ). The **Portfolio** tab rebuilds itself from it (average cost, realized profit). Yellow cells are typed by hand: KZ prices and **Cash & bank**.
+- **Trades** tab: one row per buy/sell (price in $ for US, ₸ for KZ). The **Portfolio** tab rebuilds itself from it (average cost, realized profit). **Cash & bank** adds up "Left this month" from every month tab, plus the yellow **Cash before tracking** cell for money you had before.
 - **History** tab: every day since your first trade, rebuilt from Trades with past prices (US from Yahoo, KZ from KASE) — invested, value, profit incl. sold, cash, money moving between brokers, net worth. Rebuilds a minute after you edit Trades, nightly at 22:00, or via Budget → Rebuild history. KZ prices in Portfolio come from KASE automatically.
 - First install: paste `Code.gs` into Apps Script and run `setupAll` once (creates triggers and tabs, keeps existing data).
 - After changing `Code.gs`: Deploy → Manage deployments → ✏️ → Version: New version → Deploy (URL stays the same).

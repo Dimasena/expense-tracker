@@ -147,6 +147,7 @@ function newMonth() {
 
   const sh = ss.insertSheet(name, 0);
   buildLayout_(sh, name, false);
+  linkCash_();
 
   // Remove the default empty "Sheet1" if it's untouched
   const blank = ss.getSheetByName('Sheet1') || ss.getSheetByName('Лист1');
@@ -454,7 +455,22 @@ function holdings_() {
   return Object.keys(out).map(function (k) { return out[k]; });
 }
 
-/** Creates (or rebuilds) the "Portfolio" tab from Trades. Keeps your typed KZ prices and cash. */
+/** Cash & bank = cash before tracking + what is left in every month tab. */
+function linkCash_() {
+  const ss = book_();
+  let cell;
+  try { cell = ss.getRangeByName('CashKZT'); } catch (err) { return; }
+  if (!cell) return;
+  const months = ss.getSheets().filter(function (s) {
+    return SPECIAL_TABS.indexOf(s.getName()) === -1 && s.getRange('G3').getValue() === 'Left this month';
+  });
+  const parts = ['CashStartKZT'].concat(months.map(function (s) {
+    return "'" + s.getName().replace(/'/g, "''") + "'!H3";
+  }));
+  cell.setFormula('=' + parts.join('+'));
+}
+
+/** Creates (or rebuilds) the "Portfolio" tab from Trades. Keeps your typed KZ prices and starting cash. */
 function buildPortfolio() {
   const ss = book_();
   if (!ss.getSheetByName('Trades')) buildTrades_();
@@ -467,8 +483,8 @@ function buildPortfolio() {
       if (/^KASE:/i.test(String(r[0])) && Number(r[5]) > 0) keepPrice[String(r[0]).toUpperCase()] = Number(r[5]);
     });
   }
-  let cash = 0;
-  try { cash = Number(ss.getRangeByName('CashKZT').getValue()) || 0; } catch (err) {}
+  let cashStart = 0;
+  try { cashStart = Number(ss.getRangeByName('CashStartKZT').getValue()) || 0; } catch (err) {}
 
   sh.clear();
   sh.clearConditionalFormatRules();
@@ -540,15 +556,20 @@ function buildPortfolio() {
   sh.getRange('B' + (g + 5)).setNumberFormat('#,##0 "₸"');
   sh.getRange(g + 1, 1, 5, 2).setBackground('#fff2cc');
 
-  const cashRow = g + 7, nwRow = g + 8;
+  const startRow = g + 7, cashRow = g + 8, nwRow = g + 9;
+  sh.getRange(startRow, 1).setValue('Cash before tracking (₸)');
+  sh.getRange(startRow, 2).setValue(cashStart).setNumberFormat('#,##0 "₸"').setBackground('#fff2cc')
+    .setNote('Money you already had before the first month tab — type it in tenge');
   sh.getRange(cashRow, 1).setValue('Cash & bank (₸)');
-  sh.getRange(cashRow, 2).setValue(cash).setNumberFormat('#,##0 "₸"').setBackground('#fff2cc')
-    .setNote('Type all your cash + card balances in tenge');
+  sh.getRange(cashRow, 2).setNumberFormat('#,##0 "₸"')
+    .setNote('Cash before tracking + "Left this month" of every month tab');
   sh.getRange(nwRow, 1).setValue('Net worth (₸)').setFontWeight('bold');
   sh.getRange(nwRow, 2).setFormula('=B' + (g + 2) + '+B' + cashRow).setNumberFormat('#,##0 "₸"').setFontWeight('bold');
 
   ss.setNamedRange('PortfolioValueKZT', sh.getRange('B' + (g + 2)));
+  ss.setNamedRange('CashStartKZT', sh.getRange('B' + startRow));
   ss.setNamedRange('CashKZT', sh.getRange('B' + cashRow));
+  linkCash_();
   ss.setNamedRange('NetWorthKZT', sh.getRange('B' + nwRow));
 
   // Net worth at the top
