@@ -565,10 +565,10 @@ function buildPortfolio() {
   sh.getRange(cashRow, 2).setNumberFormat('#,##0 "₸"')
     .setNote('Cash before tracking + "Left this month" of every month tab');
   sh.getRange(lentRow, 1).setValue('Others owe me (₸)');
-  sh.getRange(lentRow, 2).setFormula('=SUMIF(Debts!B2:B,"Owes me",Debts!C2:C)').setNumberFormat('#,##0 "₸"')
+  sh.getRange(lentRow, 2).setFormula('=SUMPRODUCT((Debts!B2:B500="Owes me")*Debts!C2:C500)').setNumberFormat('#,##0 "₸"')
     .setNote('From the Debts tab');
   sh.getRange(owedRow, 1).setValue('I owe (₸)');
-  sh.getRange(owedRow, 2).setFormula('=-SUMIF(Debts!B2:B,"I owe",Debts!C2:C)').setNumberFormat('#,##0 "₸"')
+  sh.getRange(owedRow, 2).setFormula('=-SUMPRODUCT((Debts!B2:B500="I owe")*Debts!C2:C500)').setNumberFormat('#,##0 "₸"')
     .setNote('From the Debts tab');
   sh.getRange(nwRow, 1).setValue('Net worth (₸)').setFontWeight('bold');
   sh.getRange(nwRow, 2).setFormula('=B' + (g + 2) + '+B' + cashRow + '+B' + lentRow + '+B' + owedRow)
