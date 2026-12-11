@@ -52,6 +52,7 @@ function onOpen(e) {
       .addItem('Categorize this month', 'categorizeCurrent')
       .addItem('Rebuild portfolio from Trades', 'buildPortfolio')
       .addItem('Rebuild history', 'rebuildHistory')
+      .addItem('Update earnings in Calendar', 'syncEarnings')
       .addToUi();
   } catch (err) {}
 }
@@ -63,6 +64,7 @@ function setupAll() {
     onEditInstalled: function (b) { return b.forSpreadsheet(SHEET_ID).onEdit(); },
     autoNewMonth:   function (b) { return b.timeBased().onMonthDay(1).atHour(6); },
     logDaily:       function (b) { return b.timeBased().everyDays(1).atHour(22); },
+    syncEarnings:   function (b) { return b.timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8); },
   };
   const have = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); });
   Object.keys(want).forEach(function (fn) {
@@ -854,6 +856,77 @@ function historyLater() {
     if (t.getHandlerFunction() === 'historyLater') ScriptApp.deleteTrigger(t);
   });
   rebuildHistory();
+}
+
+/* ------------------------------------------------------------------ */
+/* Earnings dates in Google Calendar                                  */
+/* ------------------------------------------------------------------ */
+
+const EARN_TAG = '📊 ';
+
+/**
+ * Weekly (Monday 08:00): puts the next earnings date of every US stock you hold into
+ * your Google Calendar as an all-day event, moves it when the date changes, and removes
+ * upcoming events of stocks you sold. Dates come from Nasdaq (Zacks); "(expected)" means
+ * the company hasn't confirmed it yet. KZ stocks are not covered.
+ */
+function syncEarnings() {
+  if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'syncEarnings'; })) {
+    ScriptApp.newTrigger('syncEarnings').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8).create();
+  }
+  const cal = CalendarApp.getDefaultCalendar();
+  const props = PropertiesService.getScriptProperties();
+  const saved = JSON.parse(props.getProperty('earningsEvents') || '{}');
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const upcoming = cal.getEvents(today, new Date(today.getTime() + 200 * 864e5))
+    .filter(function (e) { return e.getTitle().indexOf(EARN_TAG) === 0; });
+  const live = function (id) {
+    try { const e = id && cal.getEventById(id); return e && e.getAllDayStartDate() >= today ? e : null; } catch (err) { return null; }
+  };
+
+  const held = {};
+  holdings_().filter(function (h) { return h.market === 'US' && h.shares > 0; }).forEach(function (h) {
+    held[h.ticker] = true;
+    let info;
+    try { info = nasdaqEarnings_(h.ticker.replace(/^[A-Z]+:/, '').replace('.', '/')); } catch (err) { console.warn(err); return; }
+    if (!info) return;
+    const title = EARN_TAG + h.name + ' earnings' + (info.estimated ? ' (expected)' : '');
+    const desc = 'You hold ' + h.shares + ' shares of ' + h.ticker + '.\n' +
+      'US companies report either after the close (about 02:00 Almaty, the night after this date) ' +
+      'or before the open (about 18:30 Almaty).\n' +
+      (info.estimated ? 'Date is an estimate; the title loses "(expected)" once the company confirms it.\n' : 'Date confirmed.\n') +
+      'Updated every Monday by the expense tracker.';
+    let ev = live(saved[h.ticker]) || upcoming.find(function (e) { return e.getTitle().indexOf(h.name) !== -1; }) || null;
+    if (ev) {
+      if (ev.getAllDayStartDate().getTime() !== info.date.getTime()) ev.setAllDayDate(info.date);
+      if (ev.getTitle() !== title) ev.setTitle(title);
+      if (ev.getDescription() !== desc) ev.setDescription(desc);
+    } else {
+      ev = cal.createAllDayEvent(title, info.date, { description: desc });
+      ev.removeAllReminders();
+      ev.addPopupReminder(900); // 09:00 the day before
+    }
+    saved[h.ticker] = ev.getId();
+  });
+
+  // Sold since: remove their upcoming event
+  Object.keys(saved).forEach(function (t) {
+    if (held[t]) return;
+    const e = live(saved[t]);
+    if (e) e.deleteEvent();
+    delete saved[t];
+  });
+  props.setProperty('earningsEvents', JSON.stringify(saved));
+}
+
+/** Next earnings date from Nasdaq: { date, estimated } or null if none is known yet. */
+function nasdaqEarnings_(symbol) {
+  const d = fetchJson_('https://api.nasdaq.com/api/analyst/' + encodeURIComponent(symbol) + '/earnings-date').data || {};
+  const m = String(d.announcement || '').match(/:\s*([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}), (\d{4})/);
+  if (!m) return null;
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(m[1]);
+  if (mon < 0) return null;
+  return { date: new Date(Number(m[3]), mon, Number(m[2])), estimated: /estimated|algorithm/i.test(d.reportText || '') };
 }
 
 /* ------------------------------------------------------------------ */
