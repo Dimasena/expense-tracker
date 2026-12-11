@@ -9,7 +9,7 @@
  *   3. otherwise "Other".
  * Change a category in the sheet and the script remembers it for that merchant.
  *
- * Tabs: month tabs (leftmost = current) · Portfolio · Trades · History · Rules
+ * Tabs: month tabs (leftmost = current) · Portfolio · Trades · Debts · History · Rules
  * Run setupAll() once after pasting the script.
  */
 
@@ -37,7 +37,7 @@ const CATEGORIES = [
 ];
 
 // Tabs that are not month tabs (kept to the right)
-const SPECIAL_TABS = ['Portfolio', 'Trades', 'History', 'Rules'];
+const SPECIAL_TABS = ['Portfolio', 'Trades', 'Debts', 'History', 'Rules'];
 
 /* ------------------------------------------------------------------ */
 /* Setup, menu, triggers                                              */
@@ -556,20 +556,29 @@ function buildPortfolio() {
   sh.getRange('B' + (g + 5)).setNumberFormat('#,##0 "₸"');
   sh.getRange(g + 1, 1, 5, 2).setBackground('#fff2cc');
 
-  const startRow = g + 7, cashRow = g + 8, nwRow = g + 9;
+  if (!ss.getSheetByName('Debts')) buildDebts_();
+  const startRow = g + 7, cashRow = g + 8, lentRow = g + 9, owedRow = g + 10, nwRow = g + 11;
   sh.getRange(startRow, 1).setValue('Cash before tracking (₸)');
   sh.getRange(startRow, 2).setValue(cashStart).setNumberFormat('#,##0 "₸"').setBackground('#fff2cc')
     .setNote('Money you already had before the first month tab — type it in tenge');
   sh.getRange(cashRow, 1).setValue('Cash & bank (₸)');
   sh.getRange(cashRow, 2).setNumberFormat('#,##0 "₸"')
     .setNote('Cash before tracking + "Left this month" of every month tab');
+  sh.getRange(lentRow, 1).setValue('Others owe me (₸)');
+  sh.getRange(lentRow, 2).setFormula('=SUMIF(Debts!B2:B,"Owes me",Debts!C2:C)').setNumberFormat('#,##0 "₸"')
+    .setNote('From the Debts tab');
+  sh.getRange(owedRow, 1).setValue('I owe (₸)');
+  sh.getRange(owedRow, 2).setFormula('=-SUMIF(Debts!B2:B,"I owe",Debts!C2:C)').setNumberFormat('#,##0 "₸"')
+    .setNote('From the Debts tab');
   sh.getRange(nwRow, 1).setValue('Net worth (₸)').setFontWeight('bold');
-  sh.getRange(nwRow, 2).setFormula('=B' + (g + 2) + '+B' + cashRow).setNumberFormat('#,##0 "₸"').setFontWeight('bold');
+  sh.getRange(nwRow, 2).setFormula('=B' + (g + 2) + '+B' + cashRow + '+B' + lentRow + '+B' + owedRow)
+    .setNumberFormat('#,##0 "₸"').setFontWeight('bold');
 
   ss.setNamedRange('PortfolioValueKZT', sh.getRange('B' + (g + 2)));
   ss.setNamedRange('CashStartKZT', sh.getRange('B' + startRow));
   ss.setNamedRange('CashKZT', sh.getRange('B' + cashRow));
   linkCash_();
+  ss.setNamedRange('DebtsKZT', sh.getRange('B' + lentRow + ':B' + owedRow));
   ss.setNamedRange('NetWorthKZT', sh.getRange('B' + nwRow));
 
   // Net worth at the top
@@ -587,12 +596,27 @@ function buildPortfolio() {
   sh.setFrozenRows(2);
 }
 
+/** "Debts" tab: money you owe and money others owe you, counted in net worth. */
+function buildDebts_() {
+  const ss = book_();
+  const sh = ss.getSheetByName('Debts') || ss.insertSheet('Debts', ss.getSheets().length);
+  sh.getRange('A1:D1').setValues([['Person', 'Who owes', 'Amount (₸)', 'Note']])
+    .setFontWeight('bold').setBackground('#cfe2f3');
+  sh.getRange('B2:B200').setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(['I owe', 'Owes me'], true).setAllowInvalid(false).build());
+  sh.getRange('C2:C200').setNumberFormat('#,##0 "₸"');
+  sh.getRange('B1').setNote('"I owe" = you borrowed it. "Owes me" = you lent it. Delete the row when it is paid back.');
+  sh.setFrozenRows(1);
+  [140, 100, 120, 240].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  orderTabs_();
+}
+
 /* ------------------------------------------------------------------ */
 /* History (daily net worth log + chart)                              */
 /* ------------------------------------------------------------------ */
 
 const HISTORY_HEAD = ['Date', 'Invested (₸)', 'Portfolio (₸)', 'Profit incl. sold (₸)', 'Cash (₸)',
-  'Moving between brokers (₸)', 'Net worth (₸)'];
+  'Debts (₸)', 'Moving between brokers (₸)', 'Net worth (₸)'];
 
 function buildHistory_() {
   const ss = book_();
@@ -602,15 +626,16 @@ function buildHistory_() {
   sh.getRange(1, 1, 1, HISTORY_HEAD.length).setValues([HISTORY_HEAD])
     .setFontWeight('bold').setBackground('#cfe2f3').setWrap(true);
   sh.getRange('A2:A5000').setNumberFormat('dd.mm.yyyy');
-  sh.getRange('B2:G5000').setNumberFormat('#,##0');
+  sh.getRange('B2:H5000').setNumberFormat('#,##0');
   sh.setFrozenRows(1);
-  [100, 120, 120, 130, 100, 130, 120].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
-  sh.getRange('F1').setNote('Money on its way from one broker to another: a sale whose money paid for ' +
+  [100, 120, 120, 130, 100, 100, 130, 120].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.getRange('F1').setNote('Others owe you minus what you owe (Debts tab), as logged that day.');
+  sh.getRange('G1').setNote('Money on its way from one broker to another: a sale whose money paid for ' +
     'a buy at another broker within 7 days. Plus = sold, not bought yet. Minus = bought before the sale arrived.');
   sh.insertChart(sh.newChart().asLineChart()
     .addRange(sh.getRange('A1:A5000'))
     .addRange(sh.getRange('B1:C5000'))
-    .addRange(sh.getRange('G1:G5000'))
+    .addRange(sh.getRange('H1:H5000'))
     .setNumHeaders(1)
     .setOption('title', 'Invested vs worth (₸)')
     .setOption('legend', { position: 'bottom' })
@@ -703,14 +728,17 @@ function rebuildHistory() {
   const tr = ss.getSheetByName('Trades');
   if (!tr || tr.getLastRow() < 2) return;
 
-  // Cash per day as it was logged (cash can't be rebuilt from Trades)
-  const cash = {};
+  // Cash and debts per day as they were logged (can't be rebuilt from Trades)
+  const cash = {}, debts = {};
   let sh = ss.getSheetByName('History');
   if (sh && sh.getLastRow() > 1) {
     const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
     const ci = head.indexOf('Cash (₸)');
-    if (ci > 0) sh.getRange(2, 1, sh.getLastRow() - 1, ci + 1).getValues().forEach(function (r) {
-      if (r[0] instanceof Date) cash[day(r[0])] = Number(r[ci]) || 0;
+    const di = head.indexOf('Debts (₸)');
+    if (ci > 0) sh.getRange(2, 1, sh.getLastRow() - 1, head.length).getValues().forEach(function (r) {
+      if (!(r[0] instanceof Date)) return;
+      cash[day(r[0])] = Number(r[ci]) || 0;
+      if (di > 0) debts[day(r[0])] = Number(r[di]) || 0;
     });
     if (head.join('|') !== HISTORY_HEAD.join('|')) buildHistory_();
   } else {
@@ -770,8 +798,8 @@ function rebuildHistory() {
       value += h.kz ? p * h.q : p * h.q * lastFx;
     });
     const profit = value - invested + realUSD * lastFx + realKZT;
-    const c = cash[k] || 0, m = Math.round(moving[k] || 0);
-    rows.push([new Date(k + 'T12:00:00'), invested, value, profit, c, m, value + c + m]);
+    const c = cash[k] || 0, b = debts[k] || 0, m = Math.round(moving[k] || 0);
+    rows.push([new Date(k + 'T12:00:00'), invested, value, profit, c, b, m, value + c + b + m]);
   }
 
   // Today: use the live Portfolio tab so it matches exactly
@@ -780,11 +808,19 @@ function rebuildHistory() {
   const live = val('PortfolioValueKZT');
   if (live && rows.length) {
     const t = rows[rows.length - 1];
-    t[3] += live - t[2]; t[2] = live; t[4] = val('CashKZT'); t[6] = live + t[4] + t[5];
+    t[3] += live - t[2]; t[2] = live; t[4] = val('CashKZT'); t[5] = debts_(ss);
+    t[7] = live + t[4] + t[5] + t[6];
   }
 
   if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, HISTORY_HEAD.length).clearContent();
   sh.getRange(2, 1, rows.length, HISTORY_HEAD.length).setValues(rows);
+}
+
+/** Others owe me minus I owe, from the Portfolio tab. */
+function debts_(ss) {
+  try {
+    return ss.getRangeByName('DebtsKZT').getValues().reduce(function (a, r) { return a + (Number(r[0]) || 0); }, 0);
+  } catch (e) { return 0; }
 }
 
 /** Daily trigger: refreshes KZ prices + Portfolio, then History (or just logs today if prices can't be fetched). */
@@ -804,7 +840,7 @@ function logDaily() {
   const same = lastDate instanceof Date && lastDate.toDateString() === date.toDateString();
   const prev = last > 1 ? sh.getRange(last, 1, 1, HISTORY_HEAD.length).getValues()[0] : [];
   sh.getRange(same ? last : last + 1, 1, 1, HISTORY_HEAD.length)
-    .setValues([[date, prev[1] || '', pv, prev[3] || '', val('CashKZT'), 0, val('NetWorthKZT')]]);
+    .setValues([[date, prev[1] || '', pv, prev[3] || '', val('CashKZT'), debts_(ss), 0, val('NetWorthKZT')]]);
 }
 
 /** After a Trades edit: rebuild History once, a minute later (so typing a whole row triggers one rebuild). */
