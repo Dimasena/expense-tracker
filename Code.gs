@@ -867,7 +867,7 @@ const EARN_TAG = '📊 ';
 /**
  * Weekly (Monday 08:00): puts the next earnings date of every US stock you hold into
  * your Google Calendar as an all-day event, moves it when the date changes, and removes
- * upcoming events of stocks you sold. Dates come from Nasdaq (Zacks); "(expected)" means
+ * upcoming events of stocks you sold. Dates come from stockanalysis.com; "(expected)" means
  * the company hasn't confirmed it yet. KZ stocks are not covered.
  */
 function syncEarnings() {
@@ -888,7 +888,7 @@ function syncEarnings() {
   holdings_().filter(function (h) { return h.market === 'US' && h.shares > 0; }).forEach(function (h) {
     held[h.ticker] = true;
     let info;
-    try { info = nasdaqEarnings_(h.ticker.replace(/^[A-Z]+:/, '').replace('.', '/')); } catch (err) { console.warn(err); return; }
+    try { info = nextEarnings_(h.ticker.replace(/^[A-Z]+:/, '').replace('/', '.')); } catch (err) { console.warn(err); return; }
     if (!info) return;
     const title = EARN_TAG + h.name + ' earnings' + (info.estimated ? ' (expected)' : '');
     const desc = 'You hold ' + h.shares + ' shares of ' + h.ticker + '.\n' +
@@ -919,14 +919,22 @@ function syncEarnings() {
   props.setProperty('earningsEvents', JSON.stringify(saved));
 }
 
-/** Next earnings date from Nasdaq: { date, estimated } or null if none is known yet. */
-function nasdaqEarnings_(symbol) {
-  const d = fetchJson_('https://api.nasdaq.com/api/analyst/' + encodeURIComponent(symbol) + '/earnings-date').data || {};
-  const m = String(d.announcement || '').match(/:\s*([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}), (\d{4})/);
+/**
+ * Next earnings date from stockanalysis.com: { date, estimated } or null if none is known yet.
+ * (Nasdaq's API stalls on requests from Apps Script, so it isn't used.)
+ */
+function nextEarnings_(symbol) {
+  const res = UrlFetchApp.fetch('https://stockanalysis.com/stocks/' + encodeURIComponent(symbol.toLowerCase()) + '/',
+    { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (res.getResponseCode() !== 200) throw new Error('Earnings fetch failed for ' + symbol + ' (' + res.getResponseCode() + ')');
+  const m = res.getContentText().match(/earningsDate:"([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}), (\d{4})"(?:,earningsDateLabel:"([^"]*)")?/);
   if (!m) return null;
   const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(m[1]);
   if (mon < 0) return null;
-  return { date: new Date(Number(m[3]), mon, Number(m[2])), estimated: /estimated|algorithm/i.test(d.reportText || '') };
+  const date = new Date(Number(m[3]), mon, Number(m[2]));
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  if (date < today) return null; // only the last report is known; next one not announced yet
+  return { date: date, estimated: /est/i.test(m[4] || '') };
 }
 
 /* ------------------------------------------------------------------ */
